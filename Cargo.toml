@@ -15,22 +15,24 @@ hoprd = { path = "hoprd", default-features = false }
 hoprd-api = { path = "rest-api", default-features = false }
 hoprd-api-client = { path = "rest-api-client" }
 
-hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "0e0d5bcd3a00b55e56cebd02bd04a28f5eadb0ce", default-features = false }
-hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "0e0d5bcd3a00b55e56cebd02bd04a28f5eadb0ce", default-features = false }
+hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "a6cb56e530c92c2ffb8522aa1c4c260b4f64e73e", default-features = false }
+hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "a6cb56e530c92c2ffb8522aa1c4c260b4f64e73e", default-features = false }
 
 # crates.io HOPR deps
-hopr-api = { version = "=6.2.0" }
-hopr-chain-connector = "0.37.0"
-hopr-ct-full-network = { version = "0.12.0", default-features = false }
-hopr-network-graph = { version = "0.13.0", default-features = false }
-hopr-session-server-forwarder = { version = "0.8.0", default-features = false }
-hopr-strategy = { version = "11.0.0", default-features = false }
-hopr-ticket-manager = { version = "0.11.1", default-features = false, features = [
+hopr-api = { git = "https://github.com/hoprnet/hopr-api", rev = "80c77599cfb49c7929e69e6bf004237bf0d067b9" }
+hopr-chain-connector = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de" }
+hopr-ct-full-network = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de", default-features = false }
+hopr-network-graph = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de", default-features = false }
+hopr-session-server-forwarder = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de", default-features = false }
+hopr-strategy = { git = "https://github.com/hoprnet/hopr-strategy", rev = "5df665254421fa9041b29cb901baf6eaf6a29e8f", default-features = false }
+hopr-ticket-manager = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de", default-features = false, features = [
   "redb",
   "cli",
   "serde",
 ] }
-hopr-transport-p2p = { version = "0.15.0", features = ["transport-quic"] }
+hopr-transport-p2p = { git = "https://github.com/hoprnet/hopr-impls", rev = "d3ea4d8c78c50c432f479b5d4bc62e6d5999b2de", features = [
+  "transport-quic",
+] }
 
 # Third-party deps
 anyhow = "1.0.104"
@@ -73,10 +75,10 @@ parking_lot = "0.13.0"
 rstest = "0.28.0"
 oas3 = "0.22.0"
 openapiv3 = "2.2.0"
-opentelemetry = { version = "0.32.0" }
-opentelemetry-otlp = { version = "0.32.0", default-features = false }
-opentelemetry-prometheus-text-exporter = { version = "0.3.0" }
-opentelemetry_sdk = { version = "0.32.1" }
+opentelemetry = { version = "0.33.1" }
+opentelemetry-otlp = { version = "0.33.1", default-features = false }
+opentelemetry-prometheus-text-exporter = { version = "0.4.0" }
+opentelemetry_sdk = { version = "0.33.1" }
 percent-encoding = "2.3.2"
 prettyplease = "0.3.0"
 proc-macro-regex = "~1.1.0"
@@ -116,7 +118,7 @@ tower-http = { version = "0.7.1", features = [
   "sensitive-headers",
 ] }
 tracing = { version = "0.1.44", features = ["release_max_level_debug"] }
-tracing-opentelemetry = { version = "0.33.0" }
+tracing-opentelemetry = { version = "0.34.0" }
 tracing-subscriber = { version = "0.3.23", features = [
   "env-filter",
   "fmt",
