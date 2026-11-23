@@ -18,6 +18,7 @@ pub const DEFAULT_API_PORT: u16 = 3001;
 
 pub const MINIMAL_API_TOKEN_LENGTH: usize = 8;
 
+#[cfg(feature = "exit")]
 /// Sentinel host for the session listen host that triggers local-IP auto-detection.
 ///
 /// Used by container deployments that cannot know their routable IP ahead of time:
@@ -30,6 +31,7 @@ fn parse_host(s: &str) -> Result<HostConfig, String> {
         .map_err(|e| format!("{e}; expected <ipv4>:<port>, [<ipv6>]:<port> or <domain>:<port>"))
 }
 
+#[cfg(feature = "exit")]
 /// Parses the session listen host, additionally accepting the [`SESSION_LISTEN_HOST_AUTO`]
 /// sentinel (`auto` or `auto:<port>`). The sentinel is carried as a `Domain` host and
 /// resolved to a concrete IP when the effective config is built.
@@ -55,6 +57,7 @@ fn parse_session_listen_host(s: &str) -> Result<HostConfig, String> {
     parse_host(s)
 }
 
+#[cfg(feature = "exit")]
 /// Resolves [`SESSION_LISTEN_HOST_AUTO`] to a local address chosen by [`pick_local_ip`].
 fn detect_local_ip() -> anyhow::Result<IpAddr> {
     let addresses = if_addrs::get_if_addrs()
@@ -100,6 +103,7 @@ fn api_host_config(host: &str, port: u16) -> anyhow::Result<HostConfig> {
     HostConfig::from_str(&format!("{host}:{port}")).map_err(|e| anyhow!("invalid api host: {e}"))
 }
 
+#[cfg(feature = "exit")]
 fn resolve_session_listen_host(
     host: HostConfig,
     detect_local_ip: impl FnOnce() -> anyhow::Result<IpAddr>,
@@ -219,6 +223,7 @@ pub struct CliArgs {
     )]
     pub api_port: Option<u16>,
 
+    #[cfg(feature = "exit")]
     #[arg(
         long = "defaultSessionListenHost",
         env = "HOPRD_DEFAULT_SESSION_LISTEN_HOST",
@@ -227,6 +232,7 @@ pub struct CliArgs {
     )]
     pub default_session_listen_host: Option<HostConfig>,
 
+    #[cfg(feature = "exit")]
     #[arg(
         long = "enableExplicitPathSessions",
         env = "HOPRD_ENABLE_EXPLICIT_PATH_SESSIONS",
@@ -388,12 +394,15 @@ impl TryFrom<CliArgs> for HoprdConfig {
             cfg.hopr.network.prefer_local_addresses = true;
         }
 
-        if let Some(host) = value.default_session_listen_host {
-            cfg.session_ip_forwarding.default_entry_listen_host =
-                resolve_session_listen_host(host, detect_local_ip)?;
-        }
-        if value.enable_explicit_path_sessions {
-            cfg.api.enable_explicit_path_sessions = true;
+        #[cfg(feature = "exit")]
+        {
+            if let Some(host) = value.default_session_listen_host {
+                cfg.session_ip_forwarding.default_entry_listen_host =
+                    resolve_session_listen_host(host, detect_local_ip)?;
+            }
+            if value.enable_explicit_path_sessions {
+                cfg.api.enable_explicit_path_sessions = true;
+            }
         }
 
         // db
@@ -491,6 +500,7 @@ impl TryFrom<CliArgs> for HoprdConfig {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "exit")]
     use std::net::SocketAddr;
 
     use validator::Validate;
@@ -527,6 +537,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "exit")]
     #[test]
     fn auto_sentinel_resolves_to_non_loopback_ipv4_with_given_port() -> anyhow::Result<()> {
         let args = CliArgs::try_parse_from(["hoprd", "--defaultSessionListenHost", "auto:1234"])?;
@@ -546,6 +557,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "exit")]
     #[test]
     fn auto_sentinel_without_port_defaults_to_zero() -> anyhow::Result<()> {
         let args = CliArgs::try_parse_from(["hoprd", "--defaultSessionListenHost", "auto"])?;
@@ -560,6 +572,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "exit")]
     #[test]
     fn concrete_ipv4_listen_host_passes_through() -> anyhow::Result<()> {
         let args =
@@ -574,6 +587,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "exit")]
     #[test]
     fn non_auto_domain_listen_host_is_rejected() -> anyhow::Result<()> {
         // A domain is accepted by CLI parsing but rejected when the effective config is built,
@@ -586,6 +600,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "exit")]
     #[test]
     fn concrete_ipv6_listen_host_passes_through() -> anyhow::Result<()> {
         let args = CliArgs::try_parse_from(["hoprd", "--defaultSessionListenHost", "[::1]:1234"])?;
