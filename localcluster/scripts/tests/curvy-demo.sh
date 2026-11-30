@@ -10,33 +10,33 @@ mkdir -p "$PIX_DEMO_STATE_DIR" "$work/bin"
 source "$repo/localcluster/scripts/curvy-demo.sh"
 export PATH="$work/bin:$PATH"
 fail() {
-  echo "FAIL: $*" >&2
-  exit 1
+	echo "FAIL: $*" >&2
+	exit 1
 }
 
 # Reproduce a companion opened while the next launch is still pulling images.
 # Run the real launcher through its first pull, with all Docker calls stubbed.
 (
-  export FIXTURE_DIR="$work"
-  export HOPRD_BIN="$work/bin/prebuilt" HOPRD_PIX_SOAK_BIN="$work/bin/prebuilt"
-  unset HOPRD_CHAIN_URL CURVY_LOCALCLUSTER_RELEASE
-  fixture_platform=linux/amd64
-  [[ $(uname -m) != aarch64 ]] || fixture_platform=linux/arm64
-  jq --arg platform "$fixture_platform" '.platform = $platform' \
-    "$repo/localcluster/curvy/release.json" >"$work/release.json"
-  printf '#!/bin/sh\nexit 0\n' >"$HOPRD_BIN"
-  chmod +x "$HOPRD_BIN"
-  printf '#!/bin/sh\nexit 99\n' >"$work/bin/curl"
-  chmod +x "$work/bin/curl"
-  printf '1\n' >"$STATE_DIR/started"
-  printf '2\n' >"$STATE_DIR/finished"
-  printf '1\n' >"${CACHE}_run"
-  printf 'previous run\n' >"${CACHE}_excerpt_3"
-  mkdir -p "$work/old-logs"
-  printf 'INFO curvy previous run\n' >"$work/old-logs/hoprd_3.log"
-  touch -d @2 "$work/old-logs/hoprd_3.log"
-  printf '%s\n' "$work/old-logs/hoprd_3.log" >"${CACHE}_logpath_3"
-  cat >"$work/bin/docker" <<'EOF'
+	export FIXTURE_DIR="$work"
+	export HOPRD_BIN="$work/bin/prebuilt" HOPRD_PIX_SOAK_BIN="$work/bin/prebuilt"
+	unset HOPRD_CHAIN_URL CURVY_LOCALCLUSTER_RELEASE
+	fixture_platform=linux/amd64
+	[[ $(uname -m) != aarch64 ]] || fixture_platform=linux/arm64
+	jq --arg platform "$fixture_platform" '.platform = $platform' \
+		"$repo/localcluster/curvy/release.json" >"$work/release.json"
+	printf '#!/bin/sh\nexit 0\n' >"$HOPRD_BIN"
+	chmod +x "$HOPRD_BIN"
+	printf '#!/bin/sh\nexit 99\n' >"$work/bin/curl"
+	chmod +x "$work/bin/curl"
+	printf '1\n' >"$STATE_DIR/started"
+	printf '2\n' >"$STATE_DIR/finished"
+	printf '1\n' >"${CACHE}_run"
+	printf 'previous run\n' >"${CACHE}_excerpt_3"
+	mkdir -p "$work/old-logs"
+	printf 'INFO curvy previous run\n' >"$work/old-logs/hoprd_3.log"
+	touch -d @2 "$work/old-logs/hoprd_3.log"
+	printf '%s\n' "$work/old-logs/hoprd_3.log" >"${CACHE}_logpath_3"
+	cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   info | compose) exit 0 ;;
@@ -50,21 +50,21 @@ case "$1" in
   *) exit 99 ;;
 esac
 EOF
-  chmod +x "$work/bin/docker"
-  if bash "$repo/localcluster/scripts/curvy-localcluster.sh" --release "$work/release.json" >"$work/launcher.log" 2>&1; then
-    fail 'launcher should stop at the stubbed pull failure'
-  fi
-  if [[ -f $work/launcher-run-dir ]]; then rm -rf "$(cat "$work/launcher-run-dir")"; fi
-  [[ -f $work/reset-before-pull ]] || {
-    cat "$work/launcher.log"
-    fail 'run not reset before image pulls'
-  }
-  sync_run_cache
-  [[ $ELAPSED -ge 0 && $ELAPSED -lt 60 && ! -e ${CACHE}_excerpt_3 && ! -e ${CACHE}_logpath_3 ]] ||
-    fail 'previous run cache or elapsed time survived'
-  LOG_COPY_DIR="$work/old-logs"
-  node_pid() { :; }
-  [[ $(node_log 3) == /dev/null && -z $(node_excerpt 3) ]] || fail 'previous node log reused during bootstrap'
+	chmod +x "$work/bin/docker"
+	if bash "$repo/localcluster/scripts/curvy-localcluster.sh" --release "$work/release.json" >"$work/launcher.log" 2>&1; then
+		fail 'launcher should stop at the stubbed pull failure'
+	fi
+	if [[ -f $work/launcher-run-dir ]]; then rm -rf "$(cat "$work/launcher-run-dir")"; fi
+	[[ -f $work/reset-before-pull ]] || {
+		cat "$work/launcher.log"
+		fail 'run not reset before image pulls'
+	}
+	sync_run_cache
+	[[ $ELAPSED -ge 0 && $ELAPSED -lt 60 && ! -e ${CACHE}_excerpt_3 && ! -e ${CACHE}_logpath_3 ]] ||
+		fail 'previous run cache or elapsed time survived'
+	LOG_COPY_DIR="$work/old-logs"
+	node_pid() { :; }
+	[[ $(node_log 3) == /dev/null && -z $(node_excerpt 3) ]] || fail 'previous node log reused during bootstrap'
 )
 
 # The timeout must wrap a real executable, in both host-RPC and Docker modes.
@@ -88,8 +88,8 @@ PIX_RPC_URL=
 # A failed reader returning syntactically valid JSON must not overwrite good data.
 good() { echo '[1]'; }
 bad() {
-  echo '[999]'
-  return 1
+	echo '[999]'
+	return 1
 }
 empty() { echo '[]'; }
 [[ $(cache_json example good) == '[1]' ]] || fail cache
@@ -178,7 +178,7 @@ INDEXED=()
 EXIT_NOTES=()
 # Avoid extra receipt requests: cached summaries still report the actual signer.
 for h in alloc1 alloc2 commit withdraw shield; do
-  printf '1 0xrelayer %s 100 1 4\n' "$AGGREGATOR" >"${CACHE}_tx_0x$h"
+	printf '1 0xrelayer %s 100 1 4\n' "$AGGREGATOR" >"${CACHE}_tx_0x$h"
 done
 if ! frame=$(render); then fail "frame rendering"; fi
 [[ $frame == *'2 txs'* && $frame == *'21.480920064'* ]] || fail 'settlement frame'
@@ -199,21 +199,21 @@ note_display=$(render_notes)
 # Billing dimensions come from the current run; application bytes come from the
 # latest echo report, never from multiplying node-wide packet counters.
 (
-  source "$repo/localcluster/scripts/pix-demo.sh"
-  export LC_ALL=C
-  geometry=$(render_geometry 128 108 54 21523968 0.000001 21.523968)
-  [[ $geometry == *'20736 emissions × 1038 B'* && $geometry == *'21523968 B per SSA'* ]] || fail 'SSA byte factor missing'
-  geometry=$(render_geometry 8 4 2 48000 0.01 480)
-  [[ $geometry == *'48 emissions × 1000 B'* ]] || fail 'hardcoded SSA dimensions'
-  printf 'INFO live sent_mb=12 echoed_mb=10\nINFO live sent_mb=490 echoed_mb=480\n' >"$TEST_LOG"
-  accounting=$(render_traffic_accounting 10 21523968)
-  [[ $accounting == *'215239680 B'* && $accounting == *'490 MB sent · 480 MB echoed'* ]] || fail 'billing/application volumes conflated'
-  printf 'INFO PIX soak test PASSED sent_mb=500 echoed_mb=495\n' >>"$TEST_LOG"
-  accounting=$(render_traffic_accounting 10 21523968)
-  [[ $accounting == *'500 MB sent · 495 MB echoed'* ]] || fail 'final application reading ignored'
-  : >"$TEST_LOG"
-  accounting=$(render_traffic_accounting 10 21523968)
-  [[ $accounting == *'unavailable'* ]] || fail 'missing application reading shown as zero'
+	source "$repo/localcluster/scripts/pix-demo.sh"
+	export LC_ALL=C
+	geometry=$(render_geometry 128 108 54 21523968 0.000001 21.523968)
+	[[ $geometry == *'20736 emissions × 1038 B'* && $geometry == *'21523968 B per SSA'* ]] || fail 'SSA byte factor missing'
+	geometry=$(render_geometry 8 4 2 48000 0.01 480)
+	[[ $geometry == *'48 emissions × 1000 B'* ]] || fail 'hardcoded SSA dimensions'
+	printf 'INFO live sent_mb=12 echoed_mb=10\nINFO live sent_mb=490 echoed_mb=480\n' >"$TEST_LOG"
+	accounting=$(render_traffic_accounting 10 21523968)
+	[[ $accounting == *'215239680 B'* && $accounting == *'490 MB sent · 480 MB echoed'* ]] || fail 'billing/application volumes conflated'
+	printf 'INFO PIX soak test PASSED sent_mb=500 echoed_mb=495\n' >>"$TEST_LOG"
+	accounting=$(render_traffic_accounting 10 21523968)
+	[[ $accounting == *'500 MB sent · 495 MB echoed'* ]] || fail 'final application reading ignored'
+	: >"$TEST_LOG"
+	accounting=$(render_traffic_accounting 10 21523968)
+	[[ $accounting == *'unavailable'* ]] || fail 'missing application reading shown as zero'
 )
 
 # Visible pipeline names change while the existing metric label remains compatible.
