@@ -35,9 +35,9 @@ ignore = [
   "RUSTSEC-2026-0441", # 'pin-utils' 0.1.1 [unmaintained] - transitive via wasmtimer 0.4.3 <- alloy-contract; wasmtimer 0.4.3 is latest, no fix; remove together with the alloy removal
   "RUSTSEC-2026-0542", # 'humantime' 2.4.0 [unmaintained] - transitive via humantime-serde 1.1.1 and console-subscriber 0.5.0; all are the latest releases, no fix
   "RUSTSEC-2026-0543", # 'chrono' 0.4.45 [unmaintained] - direct dependency and the latest release; no maintained replacement adopted yet
-  # 'heapless' 0.8.0 is a build-dependency only: vergen-gix -> gix -> faster-hex 0.10.1, which has no release
-  # on heapless 0.9. The advisories concern heapless collections that faster-hex does not use and that never
-  # ship in the binary. Remove these ignores when faster-hex moves to heapless >=0.9.
+  # The advisories are fixed in heapless 0.9.4. The runtime instance (elliptic-curve-tools) is on 0.9.4.
+  # The remaining 0.8.0 instance is a build-dependency only: vergen-gix -> gix -> faster-hex 0.10.1, which
+  # has no release on heapless 0.9. Remove these ignores when faster-hex moves to heapless >=0.9.
   "RUSTSEC-2026-0574", # heapless: FindMutView::pop use after free
   "RUSTSEC-2026-0575", # heapless: Spsc::peek used Relaxed ordering
   "RUSTSEC-2026-0576", # heapless: IndexMap::truncate left an inconsistent state
