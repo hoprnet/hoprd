@@ -14,15 +14,15 @@ export HOPRD_PROVIDER="$5"
 # Install the package based on the distribution
 case "$DISTRIBUTION" in
 deb)
-  sudo apt-get update
-  sudo -E apt install -y "/tmp/hoprd.${DISTRIBUTION}"
-  ;;
+	sudo apt-get update
+	sudo -E apt install -y "/tmp/hoprd.${DISTRIBUTION}"
+	;;
 rpm)
-  sudo -E dnf install -y "/tmp/hoprd.${DISTRIBUTION}"
-  ;;
+	sudo -E dnf install -y "/tmp/hoprd.${DISTRIBUTION}"
+	;;
 archlinux)
-  # Archlinux mirrors conf in the GCP image is outdated by default
-  sudo tee /etc/pacman.conf <<EOF
+	# Archlinux mirrors conf in the GCP image is outdated by default
+	sudo tee /etc/pacman.conf <<EOF
 [options]
 Architecture = auto
 CheckSpace
@@ -34,19 +34,19 @@ Include = /etc/pacman.d/mirrorlist
 [extra]
 Include = /etc/pacman.d/mirrorlist
 EOF
-  sudo pacman -Syy
-  sudo -E pacman --noconfirm -U "/tmp/hoprd.${DISTRIBUTION}" # --verbose --debug
-  ;;
+	sudo pacman -Syy
+	sudo -E pacman --noconfirm -U "/tmp/hoprd.${DISTRIBUTION}" # --verbose --debug
+	;;
 *)
-  echo "Unsupported distribution: $DISTRIBUTION"
-  exit 1
-  ;;
+	echo "Unsupported distribution: $DISTRIBUTION"
+	exit 1
+	;;
 esac
 
 # Check the health status of the hoprd service
 if systemctl is-active --quiet hoprd; then
-  echo "hoprd service is running."
+	echo "hoprd service is running."
 else
-  echo "hoprd service is not running."
-  exit 1
+	echo "hoprd service is not running."
+	exit 1
 fi
