@@ -2,8 +2,8 @@
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
-  echo "Usage: $0 <binary_path> <dump_file> <output_prefix>"
-  exit 1
+	echo "Usage: $0 <binary_path> <dump_file> <output_prefix>"
+	exit 1
 fi
 
 BINARY="$1"
@@ -11,13 +11,13 @@ DUMP_FILE="$2"
 OUTPUT_PREFIX="$3"
 
 if [ ! -f "$BINARY" ]; then
-  echo "Error: binary not found: $BINARY"
-  exit 1
+	echo "Error: binary not found: $BINARY"
+	exit 1
 fi
 
 if [ ! -f "$DUMP_FILE" ]; then
-  echo "Error: dump file not found: $DUMP_FILE"
-  exit 1
+	echo "Error: dump file not found: $DUMP_FILE"
+	exit 1
 fi
 
 OUTPUT_DIR="$(dirname "$OUTPUT_PREFIX")"
@@ -30,25 +30,25 @@ echo "Generating comprehensive analysis for $DUMP_FILE..."
 
 # Helper: run jeprof, tolerating "No nodes to print" for filtered views
 run_jeprof() {
-  local output_file="$1"
-  shift
-  local stderr_tmp
-  stderr_tmp=$(mktemp)
-  if ! jeprof "$@" >"$output_file" 2>"$stderr_tmp"; then
-    if grep -q "No nodes to print" "$stderr_tmp"; then
-      echo "    (skipped: no matching nodes)"
-      rm -f "$output_file"
-    else
-      echo "Error running jeprof for $(basename "$output_file"):" >&2
-      cat "$stderr_tmp" >&2
-      rm -f "$output_file" "$stderr_tmp"
-      return 1
-    fi
-  elif grep -q "No nodes to print" "$output_file"; then
-    echo "    (skipped: no matching nodes)"
-    rm -f "$output_file"
-  fi
-  rm -f "$stderr_tmp"
+	local output_file="$1"
+	shift
+	local stderr_tmp
+	stderr_tmp=$(mktemp)
+	if ! jeprof "$@" >"$output_file" 2>"$stderr_tmp"; then
+		if grep -q "No nodes to print" "$stderr_tmp"; then
+			echo "    (skipped: no matching nodes)"
+			rm -f "$output_file"
+		else
+			echo "Error running jeprof for $(basename "$output_file"):" >&2
+			cat "$stderr_tmp" >&2
+			rm -f "$output_file" "$stderr_tmp"
+			return 1
+		fi
+	elif grep -q "No nodes to print" "$output_file"; then
+		echo "    (skipped: no matching nodes)"
+		rm -f "$output_file"
+	fi
+	rm -f "$stderr_tmp"
 }
 
 # 1. Overall memory usage
@@ -77,5 +77,5 @@ run_jeprof "${OUTPUT_PREFIX}_large_allocs.svg" --show_bytes --nodefraction=0.05 
 
 echo "Analysis complete:"
 for svg in "${OUTPUT_PREFIX}"_*.svg; do
-  [ -f "$svg" ] && echo "  - $(basename "$svg")"
+	[ -f "$svg" ] && echo "  - $(basename "$svg")"
 done

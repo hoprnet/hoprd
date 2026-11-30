@@ -40,16 +40,16 @@ POLL_INTERVAL="${POLL_INTERVAL:-5}"
 MAX_CLUSTER_SIZE=5
 
 die() {
-  echo "smoke: $*" >&2
-  exit 1
+	echo "smoke: $*" >&2
+	exit 1
 }
 
 log() {
-  echo "smoke: $*"
+	echo "smoke: $*"
 }
 
 for var in LOCALCLUSTER_BIN HOPRD_BIN CHAIN_IMAGE; do
-  [[ -n ${!var:-} ]] || die "$var is not set"
+	[[ -n ${!var:-} ]] || die "$var is not set"
 done
 [[ -x $LOCALCLUSTER_BIN ]] || die "LOCALCLUSTER_BIN '$LOCALCLUSTER_BIN' is not executable"
 [[ -x $HOPRD_BIN ]] || die "HOPRD_BIN '$HOPRD_BIN' is not executable"
@@ -65,101 +65,101 @@ mkdir -p "$DATA_DIR"
 # (~104 bytes on macOS, 108 on Linux), so it cannot default to a deep DATA_DIR.
 CONTROL_BASE="${CONTROL_BASE:-$(mktemp -d)/cluster}"
 ((${#CONTROL_BASE} + 5 < 100)) ||
-  die "control socket path '${CONTROL_BASE}.sock' is too long; set CONTROL_BASE to something shorter"
+	die "control socket path '${CONTROL_BASE}.sock' is too long; set CONTROL_BASE to something shorter"
 CLUSTER_LOG="$DATA_DIR/localcluster.log"
 cluster_pid=""
 
 dump_logs() {
-  echo "===== $CLUSTER_LOG =====" >&2
-  tail -n 200 "$CLUSTER_LOG" >&2 2>/dev/null || echo "(no cluster log)" >&2
-  for log_file in "$DATA_DIR"/logs/*; do
-    [[ -f $log_file ]] || continue
-    echo "===== $log_file (tail) =====" >&2
-    tail -n 100 "$log_file" >&2
-  done
+	echo "===== $CLUSTER_LOG =====" >&2
+	tail -n 200 "$CLUSTER_LOG" >&2 2>/dev/null || echo "(no cluster log)" >&2
+	for log_file in "$DATA_DIR"/logs/*; do
+		[[ -f $log_file ]] || continue
+		echo "===== $log_file (tail) =====" >&2
+		tail -n 100 "$log_file" >&2
+	done
 }
 
 # Always give the cluster a chance to tear its own chain container down; SIGKILL
 # would leak the container and the node processes.
 cleanup() {
-  local status=$?
-  if [[ -n $cluster_pid ]] && kill -0 "$cluster_pid" 2>/dev/null; then
-    log "stopping cluster (pid $cluster_pid)"
-    kill -TERM "$cluster_pid" 2>/dev/null || true
-    for _ in $(seq 1 60); do
-      kill -0 "$cluster_pid" 2>/dev/null || break
-      sleep 1
-    done
-    kill -KILL "$cluster_pid" 2>/dev/null || true
-  fi
-  ((status == 0)) || dump_logs
-  exit "$status"
+	local status=$?
+	if [[ -n $cluster_pid ]] && kill -0 "$cluster_pid" 2>/dev/null; then
+		log "stopping cluster (pid $cluster_pid)"
+		kill -TERM "$cluster_pid" 2>/dev/null || true
+		for _ in $(seq 1 60); do
+			kill -0 "$cluster_pid" 2>/dev/null || break
+			sleep 1
+		done
+		kill -KILL "$cluster_pid" 2>/dev/null || true
+	fi
+	((status == 0)) || dump_logs
+	exit "$status"
 }
 trap cleanup EXIT INT TERM
 
 status_json() {
-  "$LOCALCLUSTER_BIN" status --control-base "$CONTROL_BASE" 2>/dev/null || echo '{"state":"unavailable"}'
+	"$LOCALCLUSTER_BIN" status --control-base "$CONTROL_BASE" 2>/dev/null || echo '{"state":"unavailable"}'
 }
 
 # Pre-pull so the image download does not eat into Blokli's readiness timeout.
 # Apple `container` has no top-level `pull` — it lives under `container image`.
 log "pulling chain image $CHAIN_IMAGE"
 if [[ $(basename "$CONTAINER_RUNTIME") == container ]]; then
-  "$CONTAINER_RUNTIME" image pull --platform linux/amd64 "$CHAIN_IMAGE" >/dev/null
+	"$CONTAINER_RUNTIME" image pull --platform linux/amd64 "$CHAIN_IMAGE" >/dev/null
 else
-  "$CONTAINER_RUNTIME" pull --platform linux/amd64 "$CHAIN_IMAGE" >/dev/null
+	"$CONTAINER_RUNTIME" pull --platform linux/amd64 "$CHAIN_IMAGE" >/dev/null
 fi
 
 log "starting cluster: size=$CLUSTER_SIZE channels=$CHANNEL_MANAGEMENT data_dir=$DATA_DIR control_base=$CONTROL_BASE"
 "$LOCALCLUSTER_BIN" \
-  --size "$CLUSTER_SIZE" \
-  --channel-management "$CHANNEL_MANAGEMENT" \
-  --data-dir "$DATA_DIR" \
-  --control-base "$CONTROL_BASE" \
-  --hoprd-bin "$HOPRD_BIN" \
-  --chain-image "$CHAIN_IMAGE" \
-  --container-runtime "$CONTAINER_RUNTIME" \
-  >"$CLUSTER_LOG" 2>&1 &
+	--size "$CLUSTER_SIZE" \
+	--channel-management "$CHANNEL_MANAGEMENT" \
+	--data-dir "$DATA_DIR" \
+	--control-base "$CONTROL_BASE" \
+	--hoprd-bin "$HOPRD_BIN" \
+	--chain-image "$CHAIN_IMAGE" \
+	--container-runtime "$CONTAINER_RUNTIME" \
+	>"$CLUSTER_LOG" 2>&1 &
 cluster_pid=$!
 log "cluster pid $cluster_pid, log $CLUSTER_LOG"
 
 deadline=$((SECONDS + SMOKE_TIMEOUT))
 state=""
 while true; do
-  if ! kill -0 "$cluster_pid" 2>/dev/null; then
-    die "cluster process exited before reaching state=running"
-  fi
+	if ! kill -0 "$cluster_pid" 2>/dev/null; then
+		die "cluster process exited before reaching state=running"
+	fi
 
-  snapshot="$(status_json)"
-  state="$(jq -r '.state' <<<"$snapshot")"
+	snapshot="$(status_json)"
+	state="$(jq -r '.state' <<<"$snapshot")"
 
-  case "$state" in
-  running)
-    log "cluster reached state=running after $SECONDS seconds"
-    break
-    ;;
-  failed)
-    die "cluster failed: $(jq -r '.error // "unknown error"' <<<"$snapshot")"
-    ;;
-  esac
+	case "$state" in
+	running)
+		log "cluster reached state=running after $SECONDS seconds"
+		break
+		;;
+	failed)
+		die "cluster failed: $(jq -r '.error // "unknown error"' <<<"$snapshot")"
+		;;
+	esac
 
-  ((SECONDS < deadline)) ||
-    die "timed out after ${SMOKE_TIMEOUT}s in state=$state (node states: $(jq -rc '[.nodes[]?.state]' <<<"$snapshot"))"
+	((SECONDS < deadline)) ||
+		die "timed out after ${SMOKE_TIMEOUT}s in state=$state (node states: $(jq -rc '[.nodes[]?.state]' <<<"$snapshot"))"
 
-  sleep "$POLL_INTERVAL"
+	sleep "$POLL_INTERVAL"
 done
 
 snapshot="$(status_json)"
 
 node_count="$(jq -r '.nodes | length' <<<"$snapshot")"
 [[ $node_count == "$CLUSTER_SIZE" ]] ||
-  die "expected $CLUSTER_SIZE nodes in the status snapshot, got $node_count"
+	die "expected $CLUSTER_SIZE nodes in the status snapshot, got $node_count"
 
 expected_node_state="channels_open"
 [[ $CHANNEL_MANAGEMENT != "none" ]] || expected_node_state="ready"
 while read -r id node_state; do
-  [[ $node_state == "$expected_node_state" ]] ||
-    die "node $id is in state '$node_state', expected '$expected_node_state'"
+	[[ $node_state == "$expected_node_state" ]] ||
+		die "node $id is in state '$node_state', expected '$expected_node_state'"
 done < <(jq -r '.nodes[] | "\(.id) \(.state)"' <<<"$snapshot")
 
 # Every node must have published a distinct on-chain identity. The binary generates
@@ -168,15 +168,15 @@ done < <(jq -r '.nodes[] | "\(.id) \(.state)"' <<<"$snapshot")
 # Populated with a read loop rather than `mapfile`, which macOS' bash 3.2 lacks.
 addresses=()
 while IFS= read -r address; do
-  addresses+=("$address")
+	addresses+=("$address")
 done < <(jq -r '.nodes[] | .address // ""' <<<"$snapshot" | tr '[:upper:]' '[:lower:]')
 for id in "${!addresses[@]}"; do
-  [[ ${addresses[id]} =~ ^0x[0-9a-f]{40}$ ]] ||
-    die "node $id reported no usable on-chain address (got '${addresses[id]}')"
+	[[ ${addresses[id]} =~ ^0x[0-9a-f]{40}$ ]] ||
+		die "node $id reported no usable on-chain address (got '${addresses[id]}')"
 done
 distinct="$(printf '%s\n' "${addresses[@]}" | sort -u | wc -l | tr -d ' ')"
 [[ $distinct == "$CLUSTER_SIZE" ]] ||
-  die "expected $CLUSTER_SIZE distinct node addresses, got $distinct: ${addresses[*]}"
+	die "expected $CLUSTER_SIZE distinct node addresses, got $distinct: ${addresses[*]}"
 log "all $CLUSTER_SIZE nodes are $expected_node_state with distinct addresses: ${addresses[*]}"
 
 # A clean SIGTERM shutdown is part of the contract: localcluster must stop its
@@ -190,6 +190,6 @@ cluster_pid=""
 
 final_state="$(jq -r '.state' <<<"$(status_json)")"
 [[ $final_state == "not_running" || $final_state == "unavailable" ]] ||
-  die "cluster still reports state='$final_state' after shutdown"
+	die "cluster still reports state='$final_state' after shutdown"
 
 log "PASSED"
