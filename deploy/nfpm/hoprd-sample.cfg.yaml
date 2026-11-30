@@ -1,5 +1,13 @@
 ---
 blokli_url: https://blokli.prod.hoprnet.link
+# Maximum time to wait for the on-chain graph to sync at startup (default 5m)
+connection_sync_timeout: 5m
+# Percentage (1-100) of on-chain state to sync before ready (default 100). Below 100 starts faster but risks
+# purging unredeemed tickets. Only use a lower value on Entry nodes (and possibly Exit nodes) for faster startup.
+# Relay nodes must keep 100.
+sync_tolerance: 100
+# Attempts to connect to Blokli and sync before the node exits, with a growing delay between them (default 3)
+connection_attempts: 3
 db:
   data: /var/lib/hoprd
 identity:
@@ -29,8 +37,12 @@ strategy:
           max_concurrent_actions: 5
 hopr:
   network:
-    probe_interval: "60s"
     probe_recheck_threshold: "120s"
+    # Probes go out probe_pace / probe_dial apart. probe_dial: 0 stops generated probing.
+    # probe_pace: "500ms"
+    # probe_dial: 1.0
+    # Share of outgoing slots kept for probes while session data is queued (0.0..=0.5).
+    # probe_share: 0.1
     # CT nodes may retain remote relayers by reducing latency bias and retaining more candidates.
     # path_planner:
     #   latency_halflife: "10s"

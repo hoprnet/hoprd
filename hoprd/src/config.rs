@@ -9,6 +9,7 @@ use hopr_lib::{
     exports::transport::{
         HoprProtocolConfig, TagAllocatorConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
+        output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
         protocol::PacketPipelineConfig,
         session::{IncomingSessionPixConfig, PixFillConfig, SupervisorConfig},
@@ -153,13 +154,23 @@ fn default_probe_recheck_threshold() -> Duration {
     Duration::from_secs(120)
 }
 
-fn default_probe_interval() -> Duration {
-    Duration::from_secs(60)
+fn default_loopback_window() -> Duration {
+    Duration::from_secs(120)
 }
 
-// Twice the probe interval: the shortest window the egress check accepts for it.
-fn default_loopback_window() -> Duration {
-    default_probe_interval() * 2
+// hoprd's own probing defaults, pinned rather than read from upstream: together they set what a
+// node spends on probe tickets, which an upstream default change must not raise silently. At these
+// values a node sends about 2 generated probes per second.
+fn default_probe_pace() -> Duration {
+    Duration::from_millis(500)
+}
+
+fn default_probe_dial() -> f64 {
+    1.0
+}
+
+fn default_probe_share() -> f64 {
+    0.1
 }
 
 fn default_outgoing_ticket_winning_prob() -> Option<f64> {
@@ -388,6 +399,29 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_max_deposit_wait())]
     #[serde(default = "default_pix_max_deposit_wait", with = "humantime_serde")]
     pub max_deposit_wait: Duration,
+    /// How long the Exit keeps a funded PIX Session after its data plane ends, so a client
+    /// reconnecting under the same pseudonym can take it over and keep its paid cycle.
+    ///
+    /// Once the window ends without a takeover, the Session drains or closes as
+    /// [`drain_after_close`](Self::drain_after_close) says, and a later reconnect under the same
+    /// pseudonym is refused as not resumable: the client continues under a fresh one and pays
+    /// again. `0` disables detaching, and with it every takeover.
+    ///
+    /// Capped at half the session idle timeout
+    /// ([`session_idle_timeout`](UserHoprNetworkConfig::session_idle_timeout)), which would
+    /// otherwise evict the slot before the window ran out. The cap is applied by upstream at
+    /// runtime, with a warning logged when it takes effect; the configured value is passed through
+    /// unchanged and is not rejected here.
+    ///
+    /// Not free: a detached Session keeps its slot, its cycle budget
+    /// ([`max_live_cycle_bytes`](Self::max_live_cycle_bytes)) and its SURBs, and the fill keeps
+    /// spending them into the funded cycle for up to this long, at the cost of some of the client's
+    /// quota.
+    ///
+    /// Default is upstream's, 60 seconds.
+    #[default(default_pix_resume_window())]
+    #[serde(default = "default_pix_resume_window", with = "humantime_serde")]
+    pub resume_window: Duration,
     /// Ceiling on the live Exit-side reconstructor state this node commits to, in bytes.
     ///
     /// This, and not `maximum_sessions`, is what bounds how many PIX Sessions the node accepts: a
@@ -439,6 +473,23 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_max_served_without_progress())]
     #[serde(default = "default_pix_max_served_without_progress")]
     pub max_served_without_progress: u64,
+    /// Packets the Exit serves a Session for free while its current front cycle is unfunded, before
+    /// its egress gate blocks until the deposit confirms on chain.
+    ///
+    /// The free allowance an Exit grants so the application is not held up for as long as a deposit
+    /// takes to land. A Session gets it when it starts, and again for an unfunded successor after a
+    /// paid cycle leaves the front; retiring an unfunded front does not grant it again. Each packet
+    /// carries up to 1452 bytes of Session data, so the 10000 default is ≈14.5 MB.
+    ///
+    /// `0` is strict prepay: the Exit answers nothing until a sufficient deposit is confirmed. The
+    /// funding handshake bypasses the gate, so a zero budget stalls the application but never the
+    /// deposit. Upstream caps the effective budget at `target_useful_shares - 1`, which is in the
+    /// hundreds of thousands at production PIX dimensions.
+    ///
+    /// Default is upstream's 10000 packets.
+    #[default(default_pix_max_predeposit_packets())]
+    #[serde(default = "default_pix_max_predeposit_packets")]
+    pub max_predeposit_packets: u64,
     /// Number of SSAs this node, acting as an Exit, asks the Entry to commit to in one request.
     ///
     /// Batching amortizes the round trip over several deposit cycles, at the cost of holding that
@@ -574,6 +625,9 @@ fn default_pix_max_ssa_delivery_time() -> Duration {
 fn default_pix_max_deposit_wait() -> Duration {
     SupervisorConfig::default().max_deposit_wait
 }
+fn default_pix_resume_window() -> Duration {
+    IncomingSessionPixConfig::default().resume_window
+}
 fn default_pix_max_recovery_time() -> Duration {
     SupervisorConfig::default().max_recovery_time
 }
@@ -582,6 +636,9 @@ fn default_pix_ssas_per_request() -> usize {
 }
 fn default_pix_max_served_without_progress() -> u64 {
     SupervisorConfig::default().max_served_without_progress
+}
+fn default_pix_max_predeposit_packets() -> u64 {
+    SupervisorConfig::default().max_predeposit_packets
 }
 fn default_pix_allow_dynamic_ssa_batches() -> bool {
     SupervisorConfig::default().allow_dynamic_ssa_batches
@@ -620,14 +677,44 @@ pub struct UserHoprNetworkConfig {
     #[default(default_probe_recheck_threshold())]
     #[serde(default = "default_probe_recheck_threshold", with = "humantime_serde")]
     pub probe_recheck_threshold: Duration,
-    /// The delay between individual probing rounds for neighbor discovery
-    #[default(default_probe_interval())]
-    #[serde(default = "default_probe_interval", with = "humantime_serde")]
-    pub probe_interval: Duration,
+    /// Deprecated and ignored.
+    ///
+    /// Probes are generated on demand since hopr-ct-full-network 0.12 and paced by hopr-lib's
+    /// `ProbeConfig::pace`, so no probing round is left for this interval to time. It is still
+    /// accepted, with any value, so that configs written for earlier versions keep the node
+    /// starting; the node logs a warning when it is set.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "humantime_serde"
+    )]
+    pub probe_interval: Option<Duration>,
+    /// Spacing between generated probes at a `probe_dial` of 1.0.
+    ///
+    /// Probes are generated on demand, so this is the only clock on probing: probes go out
+    /// `probe_pace / probe_dial` apart. `0s` removes the spacing, and probes then go out as fast as
+    /// the parallel-probe limit allows.
+    #[default(default_probe_pace())]
+    #[serde(default = "default_probe_pace", with = "humantime_serde")]
+    pub probe_pace: Duration,
+    /// Multiplier on the probing rate set by `probe_pace`, applied when the node starts.
+    ///
+    /// `2.0` probes twice as often, `0.1` a tenth as often. `0` stops generated probing; manual
+    /// pings still work. Must be a finite number that is not negative.
+    #[default(default_probe_dial())]
+    #[serde(default = "default_probe_dial")]
+    pub probe_dial: f64,
+    /// Share of the outgoing packet slots kept for probes while session data is queued.
+    ///
+    /// A floor, not a cap: when no session data waits, probes go out at the `probe_pace` /
+    /// `probe_dial` rate. `0.1` lets 9 session packets go before each probe; `0` sends probes only
+    /// when no session data waits. Must be finite and in `0.0..=0.5`.
+    #[default(default_probe_share())]
+    #[serde(default = "default_probe_share")]
+    pub probe_share: f64,
     /// How long the loopback probe outcomes over a channel are counted.
     ///
-    /// `probe_interval` must fit twice in it. A longer window delays noticing that a relay stopped
-    /// returning probes by up to the added span.
+    /// A longer window delays noticing that a relay stopped returning probes by up to the added span.
     #[default(default_loopback_window())]
     #[serde(default = "default_loopback_window", with = "humantime_serde")]
     pub loopback_window: Duration,
@@ -763,7 +850,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 // Simulated transit-latency shim (testing only); production leaves it disabled.
                 transit_latency: None,
                 probe: ProbeConfig {
-                    interval: value.network.probe_interval,
+                    pace: value.network.probe_pace,
                     recheck_threshold: value.network.probe_recheck_threshold,
                     ..Default::default()
                 },
@@ -792,6 +879,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                     quota_range: value.network.incoming_session_pix.quota_range_min
                         ..=value.network.incoming_session_pix.quota_range_max,
                     max_live_cycle_bytes: value.network.incoming_session_pix.max_live_cycle_bytes,
+                    resume_window: value.network.incoming_session_pix.resume_window,
                     supervision: SupervisorConfig {
                         max_ssa_delivery_time: value
                             .network
@@ -808,6 +896,10 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                             .network
                             .incoming_session_pix
                             .max_served_without_progress,
+                        max_predeposit_packets: value
+                            .network
+                            .incoming_session_pix
+                            .max_predeposit_packets,
                         // Upstream defaults, named so a new upstream field fails to compile here.
                         // Some pair with the pinned reconstructor; exposing them breaks `validate`.
                         // Three more only apply at a batch size of two or more, not hoprd's default.
@@ -817,12 +909,13 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
-                        max_predeposit_packets: supervision_defaults.max_predeposit_packets,
                         tombstone_retention_window: supervision_defaults.tombstone_retention_window,
                         commitment_recommit_interval: supervision_defaults
                             .commitment_recommit_interval,
                         ssa_request_resend_interval: supervision_defaults
                             .ssa_request_resend_interval,
+                        max_opening_ssa_request_resends: supervision_defaults
+                            .max_opening_ssa_request_resends,
                         // Four of the seven are hoprd dials: whether the Exit fills at all, the
                         // ceiling on what it originates for itself, whether a close mid-cycle
                         // drains or tears down, and where in `max_recovery_time` fill aims to be
@@ -864,7 +957,10 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 // swept up by `..Default::default()` for the same reason as the fields above.
                 latency_race_memory: HoprProtocolConfig::default().latency_race_memory,
                 relayer_health_weight: HoprProtocolConfig::default().relayer_health_weight,
-                output_priority: HoprProtocolConfig::default().output_priority,
+                output_priority: OutputPriorityConfig {
+                    probe_share: value.network.probe_share,
+                    ..HoprProtocolConfig::default().output_priority
+                },
                 mixer: value.network.mixer,
                 stream: Default::default(),
             },
@@ -888,13 +984,14 @@ impl Validate for UserHoprLibConfig {
                 "loopback_window",
                 ValidationError::new("loopback_window").with_message(error.into()),
             );
-        } else if let Err(error) = network.egress_config().validate_against_loopback_window(
-            lib_cfg.protocol.probe.timeout,
-            network.loopback_window,
-        ) {
+        }
+        if !(network.probe_dial.is_finite() && network.probe_dial >= 0.0) {
             errors.add(
-                "probe_interval",
-                ValidationError::new("probe_interval").with_message(error.to_string().into()),
+                "probe_dial",
+                ValidationError::new("probe_dial").with_message(
+                    "probe_dial must be a finite number, 0 or above (0 stops generated probing)"
+                        .into(),
+                ),
             );
         }
 
@@ -902,18 +999,6 @@ impl Validate for UserHoprLibConfig {
             Ok(())
         } else {
             Err(errors)
-        }
-    }
-}
-
-impl UserHoprNetworkConfig {
-    /// The CT egress configuration derived from the probe interval.
-    pub fn egress_config(&self) -> hopr_ct_full_network::EgressConfig {
-        hopr_ct_full_network::EgressConfig {
-            interval: self.probe_interval,
-            // Saturate: validation must reject an absurd interval, not panic on it.
-            shuffle_ttl: self.probe_interval.saturating_mul(2),
-            ..Default::default()
         }
     }
 }
@@ -956,6 +1041,31 @@ pub struct HoprdConfig {
     /// Optional override for the DNS resolution of the Blokli provider
     #[serde(default)]
     pub blokli_dns_override: Option<(IpAddr, Option<u16>)>,
+    /// Maximum time to wait for the chain connector to sync the on-chain graph at startup.
+    ///
+    /// Nodes with many open channels need a longer window. Defaults to 5 minutes.
+    #[serde(default = "default_connection_sync_timeout", with = "humantime_serde")]
+    #[default(default_connection_sync_timeout())]
+    pub connection_sync_timeout: Duration,
+    /// Percentage (1..=100) of the on-chain accounts and channels that must be synced before the
+    /// chain connector reports ready. Defaults to 100.
+    ///
+    /// Values below 100 can make the node purge the persisted tickets and outgoing ticket indices
+    /// of channels that were not yet seen, losing unredeemed tickets.
+    ///
+    /// A lower value only makes sense on Entry nodes (and possibly Exit nodes) that want a faster
+    /// startup. Relay nodes must keep 100.
+    #[validate(range(min = 1, max = 100))]
+    #[serde(default = "default_sync_tolerance")]
+    #[default(default_sync_tolerance())]
+    pub sync_tolerance: usize,
+    /// How many times the node tries to connect to Blokli and sync the on-chain graph at startup
+    /// before it exits, each within `connection_sync_timeout`. Attempts are separated by a delay
+    /// that starts at 10 seconds and doubles up to 1 minute. Defaults to 3.
+    #[validate(range(min = 1))]
+    #[serde(default = "default_connection_attempts")]
+    #[default(default_connection_attempts())]
+    pub connection_attempts: u32,
     /// Configuration of underlying node behavior in the form strategies
     ///
     /// Strategies represent automatically executable behavior performed by
@@ -997,6 +1107,21 @@ fn just_true() -> bool {
 // Local Blokli endpoint default; suitable for development. Production deployments must override via config or CLI.
 fn default_blokli_url() -> String {
     "http://localhost:8080".to_string()
+}
+
+/// Default percentage of the on-chain state that must be synced at startup.
+pub fn default_sync_tolerance() -> usize {
+    100
+}
+
+/// Default number of attempts to connect to Blokli and sync at startup.
+pub fn default_connection_attempts() -> u32 {
+    3
+}
+
+/// Default maximum time to wait for the chain connector to sync at startup.
+pub fn default_connection_sync_timeout() -> Duration {
+    Duration::from_mins(5)
 }
 
 #[cfg(test)]
@@ -1092,9 +1217,11 @@ mod tests {
         exit.quota_range_max = 222_000;
         exit.max_ssa_delivery_time = Duration::from_secs(11);
         exit.max_deposit_wait = Duration::from_secs(13);
+        exit.resume_window = Duration::from_secs(17);
         exit.max_live_cycle_bytes = 17_000_000;
         exit.max_recovery_time = Duration::from_secs(1900);
         exit.max_served_without_progress = 19;
+        exit.max_predeposit_packets = 23;
         exit.ssas_per_request = 3;
         exit.allow_dynamic_ssa_batches = !exit.allow_dynamic_ssa_batches;
         exit.drain_after_close = !exit.drain_after_close;
@@ -1123,6 +1250,7 @@ mod tests {
             exit.quota_range_min..=exit.quota_range_max
         );
         assert_eq!(incoming.max_live_cycle_bytes, exit.max_live_cycle_bytes);
+        assert_eq!(incoming.resume_window, exit.resume_window);
 
         assert_eq!(
             supervision.max_ssa_delivery_time,
@@ -1139,11 +1267,62 @@ mod tests {
             supervision.max_served_without_progress,
             exit.max_served_without_progress
         );
+        assert_eq!(
+            supervision.max_predeposit_packets,
+            exit.max_predeposit_packets
+        );
 
         assert_eq!(supervision.fill.enabled, exit.fill_enabled);
         assert_eq!(supervision.fill.max_rate, exit.fill_max_rate);
         assert_eq!(supervision.fill.finish_fraction, exit.fill_finish_fraction);
         assert_eq!(supervision.fill.drain_after_close, exit.drain_after_close);
+    }
+
+    /// The PIX resume window defaults to upstream's, parses as humantime, and is passed through
+    /// unchanged, however large: upstream caps it against the session idle timeout at runtime.
+    #[test]
+    fn the_pix_resume_window_is_exposed_and_passed_through() -> anyhow::Result<()> {
+        let default = UserIncomingSessionPixConfig::default();
+        assert_eq!(
+            default.resume_window,
+            IncomingSessionPixConfig::default().resume_window
+        );
+
+        let parsed: UserIncomingSessionPixConfig = serde_saphyr::from_str("resume_window: 2m\n")?;
+        assert_eq!(parsed.resume_window, Duration::from_secs(120));
+
+        for window in [
+            Duration::ZERO,
+            Duration::from_secs(10),
+            Duration::from_secs(86_400),
+        ] {
+            let mut cfg = UserHoprLibConfig::default();
+            cfg.network.incoming_session_pix.resume_window = window;
+            cfg.network.session_idle_timeout = Duration::from_secs(60);
+            let lib = HoprLibConfig::from(cfg);
+            assert_eq!(
+                lib.protocol.incoming_session_pix_config.resume_window,
+                window
+            );
+        }
+        Ok(())
+    }
+
+    /// The free predeposit budget defaults to upstream's, and zero — strict prepay — parses rather
+    /// than being refused, because upstream supports it on purpose.
+    #[test]
+    fn the_pix_predeposit_budget_defaults_to_upstream_and_accepts_strict_prepay()
+    -> anyhow::Result<()> {
+        let parsed: UserIncomingSessionPixConfig = serde_saphyr::from_str("enforce_pix: true\n")?;
+        assert_eq!(
+            parsed.max_predeposit_packets,
+            SupervisorConfig::default().max_predeposit_packets
+        );
+
+        let parsed: UserIncomingSessionPixConfig =
+            serde_saphyr::from_str("max_predeposit_packets: 0\n")?;
+        assert_eq!(parsed.max_predeposit_packets, 0);
+        Ok(())
     }
 
     /// CT nodes must be able to trade locality for reachability. The fixture contains 60 healthy
@@ -1288,10 +1467,6 @@ path_planner:
             defaults.min_share_order_sample
         );
         assert_eq!(
-            supervision.max_predeposit_packets,
-            defaults.max_predeposit_packets
-        );
-        assert_eq!(
             supervision.tombstone_retention_window,
             defaults.tombstone_retention_window
         );
@@ -1347,6 +1522,92 @@ min_incoming_ticket_price: "0.06 wxHOPR"
             network.min_incoming_ticket_price
         );
         Ok(())
+    }
+
+    #[test]
+    fn connection_sync_timeout_should_default_to_five_minutes_when_omitted() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+
+        assert_eq!(cfg.connection_sync_timeout, Duration::from_secs(300));
+        assert_eq!(
+            HoprdConfig::default().connection_sync_timeout,
+            Duration::from_secs(300)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn connection_sync_timeout_should_be_read_from_config_when_present() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nconnection_sync_timeout: 10m\n",
+        )?;
+
+        assert_eq!(cfg.connection_sync_timeout, Duration::from_secs(600));
+
+        Ok(())
+    }
+
+    #[test]
+    fn sync_tolerance_should_default_to_100_when_omitted() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+
+        assert_eq!(cfg.sync_tolerance, 100);
+        assert_eq!(HoprdConfig::default().sync_tolerance, 100);
+
+        Ok(())
+    }
+
+    #[test]
+    fn sync_tolerance_should_be_read_from_config_when_present() -> anyhow::Result<()> {
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str("blokli_url: http://localhost:8080\nsync_tolerance: 90\n")?;
+
+        assert_eq!(cfg.sync_tolerance, 90);
+
+        Ok(())
+    }
+
+    #[test]
+    fn connection_attempts_should_default_to_3_and_be_read_from_config() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+        assert_eq!(cfg.connection_attempts, 3);
+
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str("blokli_url: http://localhost:8080\nconnection_attempts: 5\n")?;
+        assert_eq!(cfg.connection_attempts, 5);
+
+        let cfg = HoprdConfig {
+            connection_attempts: 0,
+            ..Default::default()
+        };
+        assert!(
+            cfg.validate()
+                .is_err_and(|e| e.field_errors().contains_key("connection_attempts"))
+        );
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(0, false)]
+    #[case(1, true)]
+    #[case(100, true)]
+    #[case(101, false)]
+    fn sync_tolerance_should_be_validated_within_1_to_100(
+        #[case] value: usize,
+        #[case] valid: bool,
+    ) {
+        let cfg = HoprdConfig {
+            sync_tolerance: value,
+            ..Default::default()
+        };
+
+        let errors = cfg
+            .validate()
+            .err()
+            .map(|e| e.field_errors().contains_key("sync_tolerance"));
+        assert_eq!(errors.unwrap_or(false), !valid);
     }
 
     #[test]
@@ -1461,65 +1722,124 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         Ok(())
     }
 
-    fn hopr_cfg_with_probing(interval: Duration, window: Duration) -> UserHoprLibConfig {
+    fn hopr_cfg_with_loopback_window(window: Duration) -> UserHoprLibConfig {
         let mut cfg = UserHoprLibConfig::default();
-        cfg.network.probe_interval = interval;
         cfg.network.loopback_window = window;
         cfg
     }
 
     #[test]
-    fn default_hopr_config_should_validate_and_keep_the_one_minute_probe_interval() {
+    fn default_hopr_config_should_validate_and_leave_the_probe_interval_unset() {
         let cfg = UserHoprLibConfig::default();
-        assert_eq!(cfg.network.probe_interval, Duration::from_secs(60));
+        assert_eq!(cfg.network.probe_interval, None);
         assert!(cfg.validate().is_ok());
     }
 
+    /// A node upgraded with a config written for an earlier version must keep starting: the
+    /// deprecated `probe_interval` is accepted with any value, including ones earlier versions
+    /// rejected, and does not reach the probing configuration.
     #[rstest]
-    #[case::interval_does_not_fit_twice(Duration::from_secs(60), Duration::from_secs(119))]
-    #[case::default_window_with_long_interval(Duration::from_secs(61), Duration::from_secs(120))]
-    #[case::interval_below_probe_timeout(Duration::from_millis(500), Duration::from_secs(120))]
-    #[case::window_below_minimum(Duration::from_secs(1), Duration::from_secs(5))]
-    #[case::interval_too_large_to_double(Duration::MAX, Duration::from_secs(120))]
-    fn hopr_config_should_fail_validation_when_probing_does_not_fit_the_loopback_window(
-        #[case] interval: Duration,
-        #[case] window: Duration,
-    ) {
-        assert!(hopr_cfg_with_probing(interval, window).validate().is_err());
+    #[case::earlier_default("60s")]
+    #[case::localcluster("3s")]
+    #[case::below_the_probe_timeout("500ms")]
+    #[case::not_fitting_twice_in_the_window("61s")]
+    fn a_config_with_the_deprecated_probe_interval_should_still_load_and_validate(
+        #[case] interval: &str,
+    ) -> anyhow::Result<()> {
+        let network: UserHoprNetworkConfig = serde_saphyr::from_str(&format!(
+            "probe_interval: \"{interval}\"\nprobe_recheck_threshold: \"120s\"\n"
+        ))?;
+        assert!(network.probe_interval.is_some());
+
+        let cfg = UserHoprLibConfig {
+            network,
+            ..Default::default()
+        };
+        cfg.validate()
+            .context("a legacy probe_interval must not fail validation")?;
+        assert_eq!(
+            HoprLibConfig::from(cfg).protocol.probe.interval,
+            ProbeConfig::default().interval
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn probing_settings_should_reach_the_lib_config_with_pinned_defaults() -> anyhow::Result<()> {
+        // Pinned in hoprd, not read from upstream: these three set the node's probe ticket spend.
+        let defaults = HoprLibConfig::from(UserHoprLibConfig::default());
+        assert_eq!(defaults.protocol.probe.pace, Duration::from_millis(500));
+        assert_eq!(defaults.protocol.output_priority.probe_share, 0.1);
+        assert_eq!(UserHoprNetworkConfig::default().probe_dial, 1.0);
+
+        let network: UserHoprNetworkConfig =
+            serde_saphyr::from_str("probe_pace: \"250ms\"\nprobe_dial: 0.25\nprobe_share: 0.4\n")?;
+        assert_eq!(network.probe_dial, 0.25);
+        let lib = HoprLibConfig::from(UserHoprLibConfig {
+            network,
+            ..Default::default()
+        });
+        assert_eq!(lib.protocol.probe.pace, Duration::from_millis(250));
+        assert_eq!(lib.protocol.output_priority.probe_share, 0.4);
+        Ok(())
     }
 
     #[rstest]
-    #[case::window_below_minimum(Duration::from_secs(3), Duration::from_secs(11))]
-    #[case::window_above_maximum(Duration::from_secs(60), Duration::from_secs(3601))]
-    fn hopr_config_should_blame_the_loopback_window_when_only_its_range_is_violated(
-        #[case] interval: Duration,
+    #[case::zero(0.0, true)]
+    #[case::half(0.5, true)]
+    #[case::above_half(0.51, false)]
+    #[case::negative(-0.1, false)]
+    #[case::nan(f64::NAN, false)]
+    fn probe_share_should_accept_only_values_up_to_half(#[case] share: f64, #[case] valid: bool) {
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.probe_share = share;
+        assert_eq!(cfg.validate().is_ok(), valid, "probe_share {share}");
+    }
+
+    #[rstest]
+    #[case::off(0.0, true)]
+    #[case::low(0.1, true)]
+    #[case::ultra(3.0, true)]
+    #[case::negative(-1.0, false)]
+    #[case::nan(f64::NAN, false)]
+    #[case::infinite(f64::INFINITY, false)]
+    fn probe_dial_should_accept_only_finite_values_from_zero(
+        #[case] dial: f64,
+        #[case] valid: bool,
+    ) {
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.probe_dial = dial;
+        match cfg.validate() {
+            Ok(()) => assert!(valid, "{dial} must be rejected"),
+            Err(errors) => {
+                assert!(!valid, "{dial} must be accepted, got {errors}");
+                assert!(errors.field_errors().contains_key("probe_dial"));
+            }
+        }
+    }
+
+    #[rstest]
+    #[case::window_below_minimum(Duration::from_secs(5))]
+    #[case::window_above_maximum(Duration::from_secs(3601))]
+    fn hopr_config_should_reject_a_loopback_window_outside_the_range(
         #[case] window: Duration,
     ) -> anyhow::Result<()> {
-        // The interval fits twice in the window and is not below the probe timeout, so only the range is wrong.
-        let errors = hopr_cfg_with_probing(interval, window)
+        let errors = hopr_cfg_with_loopback_window(window)
             .validate()
             .expect_err("a window outside the range must be rejected");
-
         anyhow::ensure!(
             errors.field_errors().contains_key("loopback_window"),
             "expected a loopback_window error, got {errors}"
-        );
-        anyhow::ensure!(
-            !errors.field_errors().contains_key("probe_interval"),
-            "the interval must not be blamed, got {errors}"
         );
         Ok(())
     }
 
     #[rstest]
-    #[case::exactly_twice(Duration::from_secs(60), Duration::from_secs(120))]
-    #[case::default_probing_in_a_longer_window(Duration::from_secs(60), Duration::from_secs(300))]
-    #[case::short_probing(Duration::from_secs(10), Duration::from_secs(30))]
-    fn hopr_config_should_validate_when_probing_fits_the_loopback_window(
-        #[case] interval: Duration,
-        #[case] window: Duration,
-    ) {
-        assert!(hopr_cfg_with_probing(interval, window).validate().is_ok());
+    #[case::default_window(Duration::from_secs(120))]
+    #[case::longer_window(Duration::from_secs(300))]
+    #[case::short_window(Duration::from_secs(30))]
+    fn hopr_config_should_validate_a_loopback_window_in_the_range(#[case] window: Duration) {
+        assert!(hopr_cfg_with_loopback_window(window).validate().is_ok());
     }
 
     #[test]
