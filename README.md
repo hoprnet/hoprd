@@ -113,3 +113,5 @@ Spin up a multi-node HOPR network locally with `hoprd-localcluster`. See [`docs/
 - **[General Profiling Guide](profiling/memory-profiling.md)**: How to build and run the profiling variants.
 - **[VM Setup](profiling/profiling_vm.md)**: Setting up a Linux VM (OrbStack example) for profiling on macOS.
 - **[VM Usage Helper](profiling/jeprof-vm-usage.md)**: Using the `jeprof-vm.sh` script to drive builds and analysis.
+
+<!-- ci probe -->
