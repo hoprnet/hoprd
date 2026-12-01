@@ -216,9 +216,13 @@ async fn run_relay(cfg: Arc<RelayConfig>, listen: Arc<UdpSocket>) {
         let datagram = buf[..len].to_vec();
         let session = sessions.get_mut(&peer).expect("inserted above");
         session.last_seen = Instant::now();
+        // Node X's loss and rate cap; `None` is a drop.
+        let Some(queued) = cfg.latency.admit(cfg.node_id) else {
+            continue;
+        };
         // Forward leg: peer Y -> node X, shaped by resolve(Y, X). Drop on a full queue
         // (link saturated), tear the session down only when the worker is gone.
-        let held = stall_delay(&cfg.stalled, peer_index(&cfg, peer), cfg.node_id);
+        let held = stall_delay(&cfg.stalled, peer_index(&cfg, peer), cfg.node_id) + queued;
         match session
             .forward_tx
             .try_send((Instant::now() + held, datagram))
@@ -270,20 +274,25 @@ async fn new_upstream(
 
     let reader = upstream.clone();
     let (blocked, stalled, node_id) = (cfg.blocked.clone(), cfg.stalled.clone(), cfg.node_id);
+    let latency = cfg.latency.clone();
     tasks.spawn(async move {
         let mut buf = vec![0u8; MAX_DATAGRAM];
         loop {
             match reader.recv(&mut buf).await {
                 Ok(_) if is_blocked(&blocked, node_id, peer_idx) => {}
-                Ok(len) => match return_tx.try_send((
-                    Instant::now() + stall_delay(&stalled, node_id, peer_idx),
-                    buf[..len].to_vec(),
-                )) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
+                // Peer Y's loss and rate cap apply to what node X sends it; `None` is a drop.
+                Ok(len) => match latency.admit(peer_idx).map(|queued| {
+                    return_tx.try_send((
+                        Instant::now() + stall_delay(&stalled, node_id, peer_idx) + queued,
+                        buf[..len].to_vec(),
+                    ))
+                }) {
+                    None => {}
+                    Some(Ok(())) => {}
+                    Some(Err(mpsc::error::TrySendError::Full(_))) => {
                         warn!(%peer, "relay return queue full; dropping datagram");
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Some(Err(mpsc::error::TrySendError::Closed(_))) => return,
                 },
                 Err(_) => return,
             }
@@ -606,5 +615,52 @@ mod tests {
         );
 
         relay.abort();
+    }
+
+    #[tokio::test]
+    async fn a_node_with_full_loss_should_receive_nothing() -> anyhow::Result<()> {
+        let node = UdpSocket::bind("127.0.0.1:0").await?;
+        let latency = LatencyConfig::from_yaml("per_node: { 0: { loss: 1.0 } }")
+            .map_err(anyhow::Error::msg)?;
+        let relay = spawn_relay(relay_cfg(0, node.local_addr()?, latency)).await?;
+
+        let client = UdpSocket::bind("127.0.0.1:0").await?;
+        client.send_to(b"lost", relay.listen_addr()).await?;
+        let mut buf = [0u8; 8];
+        let got = tokio::time::timeout(Duration::from_millis(300), node.recv_from(&mut buf)).await;
+        assert!(
+            got.is_err(),
+            "a datagram reached a node configured to drop everything"
+        );
+
+        relay.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rate_capped_node_should_receive_a_burst_spread_out() -> anyhow::Result<()> {
+        let node = UdpSocket::bind("127.0.0.1:0").await?;
+        let latency = LatencyConfig::from_yaml("per_node: { 0: { rate_pps: 20 } }")
+            .map_err(anyhow::Error::msg)?;
+        let relay = spawn_relay(relay_cfg(0, node.local_addr()?, latency)).await?;
+
+        let client = UdpSocket::bind("127.0.0.1:0").await?;
+        let start = StdInstant::now();
+        for i in 0u8..5 {
+            client.send_to(&[i], relay.listen_addr()).await?;
+        }
+        let mut b = [0u8; 1];
+        for _ in 0..5 {
+            node.recv_from(&mut b).await?;
+        }
+        // 5 datagrams at 20 pps: the last leaves 4 x 50 ms after the first.
+        assert!(
+            start.elapsed() >= Duration::from_millis(190),
+            "burst was not paced: {:?}",
+            start.elapsed()
+        );
+
+        relay.abort();
+        Ok(())
     }
 }
