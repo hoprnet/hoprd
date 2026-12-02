@@ -70,8 +70,9 @@ fn standard_normal() -> f64 {
     (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
-/// Longest a datagram may queue behind a rate cap before it is dropped instead.
-pub const MAX_BACKLOG: Duration = Duration::from_secs(1);
+/// Longest a datagram may queue behind a rate cap before it is dropped instead, unless the node
+/// sets its own `backlog`.
+pub const DEFAULT_BACKLOG: Duration = Duration::from_secs(1);
 
 /// Time constant of the decayed arrival rate that [`Overload`] compares against.
 pub const LOAD_WINDOW: Duration = Duration::from_secs(1);
@@ -92,8 +93,10 @@ pub struct NodeShape {
     pub loss: f64,
     /// Mean number of consecutive drops (Gilbert-Elliott); `None` drops independently.
     pub burst: Option<f64>,
-    /// Datagrams per second the node takes in; the excess queues, and drops after [`MAX_BACKLOG`].
+    /// Datagrams per second the node takes in; the excess queues, and drops after `backlog`.
     pub rate_pps: Option<f64>,
+    /// Longest queue behind `rate_pps`; saturated production relays hold packets for seconds.
+    pub backlog: Duration,
     /// Nodes naming the same host share one `rate_pps` budget and one load for `overload`,
     /// like relayers behind one uplink.
     pub host: Option<String>,
@@ -105,6 +108,7 @@ impl NodeShape {
         loss: f64,
         burst: Option<f64>,
         rate_pps: Option<f64>,
+        backlog: Option<Duration>,
         host: Option<String>,
         overload: Option<Overload>,
     ) -> Result<Self, String> {
@@ -122,6 +126,9 @@ impl NodeShape {
         if rate_pps.is_some_and(|r| r <= 0.0 || !r.is_finite()) {
             return Err(format!("rate_pps {rate_pps:?} must be positive"));
         }
+        if backlog.is_some() && rate_pps.is_none() {
+            return Err("backlog needs rate_pps".into());
+        }
         if let Some(o) = &overload
             && (!(0.0..=1.0).contains(&o.loss) || o.above_pps < 0.0 || !o.above_pps.is_finite())
         {
@@ -133,6 +140,7 @@ impl NodeShape {
             loss,
             burst,
             rate_pps,
+            backlog: backlog.unwrap_or(DEFAULT_BACKLOG),
             host,
             overload,
         })
@@ -154,7 +162,12 @@ impl NodeShape {
                 .as_ref()
                 .map(|h| format!(" on host {h}"))
                 .unwrap_or_default();
-            parts.push(format!("{rate} pps{host}"));
+            let backlog = if self.backlog == DEFAULT_BACKLOG {
+                String::new()
+            } else {
+                format!(", backlog {}s", self.backlog.as_secs_f64())
+            };
+            parts.push(format!("{rate} pps{host}{backlog}"));
         }
         if let Some(o) = &self.overload {
             let delay = o.delay.map(|d| format!(" +{}", d.describe()));
@@ -276,7 +289,7 @@ impl LatencyConfig {
         let free = state.next_free.entry(host).or_insert(now);
         let start = (*free).max(now);
         let wait = start - now;
-        if wait > MAX_BACKLOG {
+        if wait > shape.backlog {
             return None;
         }
         *free = start + Duration::from_secs_f64(1.0 / rate);
@@ -343,8 +356,15 @@ impl LatencyConfig {
                         })
                         .transpose()
                         .map_err(|e| format!("node {node}: {e}"))?;
-                    let parsed = NodeShape::new(s.loss, s.burst, s.rate_pps, s.host, overload)
+                    let backlog = s
+                        .backlog
+                        .as_deref()
+                        .map(parse_duration)
+                        .transpose()
                         .map_err(|e| format!("node {node}: {e}"))?;
+                    let parsed =
+                        NodeShape::new(s.loss, s.burst, s.rate_pps, backlog, s.host, overload)
+                            .map_err(|e| format!("node {node}: {e}"))?;
                     shape.insert(node, parsed);
                     s.delay
                 }
@@ -395,6 +415,7 @@ struct RawShape {
     loss: f64,
     burst: Option<f64>,
     rate_pps: Option<f64>,
+    backlog: Option<String>,
     host: Option<String>,
     overload: Option<RawOverload>,
 }
@@ -689,6 +710,7 @@ per_node:
                 loss: 0.2,
                 burst: Some(3.0),
                 rate_pps: Some(50.0),
+                backlog: DEFAULT_BACKLOG,
                 host: Some("dc-a".into()),
                 overload: None,
             })
@@ -711,6 +733,8 @@ per_node:
             "per_node: { 1: { overload: { above_pps: 10, loss: 2 } } }",
             "per_node: { 1: { overload: { loss: 0.5 } } }",
             "per_node: { 1: { overload: { above_pps: 10, delay: \"x\" } } }",
+            "per_node: { 1: { backlog: 5s } }",
+            "per_node: { 1: { rate_pps: 1, backlog: soon } }",
         ] {
             assert!(LatencyConfig::from_yaml(bad).is_err(), "accepted {bad}");
         }
@@ -751,8 +775,24 @@ per_node:
             waits[1]
                 .is_some_and(|w| w > Duration::from_millis(450) && w <= Duration::from_millis(500))
         );
-        assert!(waits[2].is_some_and(|w| w > Duration::from_millis(950) && w <= MAX_BACKLOG));
-        assert_eq!(waits[3], None, "1.5 s of backlog exceeds MAX_BACKLOG");
+        assert!(waits[2].is_some_and(|w| w > Duration::from_millis(950) && w <= DEFAULT_BACKLOG));
+        assert_eq!(waits[3], None, "1.5 s of backlog exceeds DEFAULT_BACKLOG");
+        Ok(())
+    }
+
+    #[test]
+    fn a_deep_backlog_should_turn_overload_into_seconds_of_delay() -> anyhow::Result<()> {
+        let cfg = shaped("per_node: { 1: { rate_pps: 2, backlog: 5s } }")?;
+        let waits: Vec<Option<Duration>> = (0..12).map(|_| cfg.admit(1)).collect();
+        assert!(
+            waits[10].is_some_and(|w| w > Duration::from_millis(4950)),
+            "{waits:?}"
+        );
+        assert_eq!(waits[11], None, "5.5 s of backlog exceeds 5 s");
+        assert_eq!(
+            cfg.describe_inbound(1, 2).as_deref(),
+            Some("2 pps, backlog 5s")
+        );
         Ok(())
     }
 
