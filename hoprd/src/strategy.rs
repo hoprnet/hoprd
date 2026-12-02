@@ -303,7 +303,9 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
     {
         use hopr_strategy::{
             auto_redeeming::AutoRedeemingStrategyConfig,
-            channel_lifecycle::{CapacitySizingMode, ChannelLifecycleConfig, FundingConfig, PopulationConfig},
+            channel_lifecycle::{
+                CapacitySizingMode, ChannelLifecycleConfig, FundingConfig, PopulationConfig,
+            },
         };
         return MultiStrategyConfig {
             allow_recursive: false,
