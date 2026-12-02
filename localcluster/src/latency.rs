@@ -5,8 +5,9 @@
 //! `per_link` → `per_node` (keyed by destination) → `default`, so a global delay can
 //! be set once and selectively overridden for individual nodes or links.
 //!
-//! A [`NodeShape`] adds loss and a rate cap to everything arriving at one node, so a node can
-//! behave like a lossy or saturated relay rather than only a slow one.
+//! A [`NodeShape`] adds loss, a rate cap and overload behaviour to everything arriving at one
+//! node, so a node can behave like a lossy, saturated or load-sensitive relay rather than only a
+//! slow one.
 
 use std::{
     collections::HashMap,
@@ -72,6 +73,18 @@ fn standard_normal() -> f64 {
 /// Longest a datagram may queue behind a rate cap before it is dropped instead.
 pub const MAX_BACKLOG: Duration = Duration::from_secs(1);
 
+/// Time constant of the decayed arrival rate that [`Overload`] compares against.
+pub const LOAD_WINDOW: Duration = Duration::from_secs(1);
+
+/// Extra delay and loss while a node's (or its host's) inbound rate is above `above_pps`:
+/// a relay that is fine when idle and degrades once traffic goes through it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overload {
+    pub above_pps: f64,
+    pub delay: Option<DelayDist>,
+    pub loss: f64,
+}
+
 /// Loss and capacity of one node, applied to every datagram arriving at it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeShape {
@@ -81,8 +94,10 @@ pub struct NodeShape {
     pub burst: Option<f64>,
     /// Datagrams per second the node takes in; the excess queues, and drops after [`MAX_BACKLOG`].
     pub rate_pps: Option<f64>,
-    /// Nodes naming the same host share one `rate_pps` budget, like relayers behind one uplink.
+    /// Nodes naming the same host share one `rate_pps` budget and one load for `overload`,
+    /// like relayers behind one uplink.
     pub host: Option<String>,
+    pub overload: Option<Overload>,
 }
 
 impl NodeShape {
@@ -91,6 +106,7 @@ impl NodeShape {
         burst: Option<f64>,
         rate_pps: Option<f64>,
         host: Option<String>,
+        overload: Option<Overload>,
     ) -> Result<Self, String> {
         if !(0.0..=1.0).contains(&loss) {
             return Err(format!("loss {loss} must be within [0, 1]"));
@@ -106,11 +122,19 @@ impl NodeShape {
         if rate_pps.is_some_and(|r| r <= 0.0 || !r.is_finite()) {
             return Err(format!("rate_pps {rate_pps:?} must be positive"));
         }
+        if let Some(o) = &overload
+            && (!(0.0..=1.0).contains(&o.loss) || o.above_pps < 0.0 || !o.above_pps.is_finite())
+        {
+            return Err(format!(
+                "overload needs above_pps >= 0 and loss within [0, 1], got {o:?}"
+            ));
+        }
         Ok(Self {
             loss,
             burst,
             rate_pps,
             host,
+            overload,
         })
     }
 
@@ -131,6 +155,16 @@ impl NodeShape {
                 .map(|h| format!(" on host {h}"))
                 .unwrap_or_default();
             parts.push(format!("{rate} pps{host}"));
+        }
+        if let Some(o) = &self.overload {
+            let delay = o.delay.map(|d| format!(" +{}", d.describe()));
+            let loss = (o.loss > 0.0).then(|| format!(" loss {}%", (o.loss * 100.0).round()));
+            parts.push(format!(
+                "above {} pps:{}{}",
+                o.above_pps,
+                delay.unwrap_or_default(),
+                loss.unwrap_or_default()
+            ));
         }
         parts.join(", ")
     }
@@ -154,6 +188,19 @@ struct ShapeState {
     in_burst: HashMap<usize, bool>,
     /// When each host's rate budget is next free.
     next_free: HashMap<String, Instant>,
+    /// Each host's decayed arrival rate and when it was last updated.
+    load: HashMap<String, (Instant, f64)>,
+}
+
+impl ShapeState {
+    /// Count one arrival at `host` and return its arrival rate in datagrams per second.
+    fn arrival_rate(&mut self, host: &str, now: Instant) -> f64 {
+        let window = LOAD_WINDOW.as_secs_f64();
+        let (last, rate) = self.load.entry(host.to_owned()).or_insert((now, 0.0));
+        *rate = *rate * (-(now - *last).as_secs_f64() / window).exp() + 1.0 / window;
+        *last = now;
+        *rate
+    }
 }
 
 /// Per-link latency configuration with global / per-node / per-link granularity.
@@ -196,8 +243,8 @@ impl LatencyConfig {
             && self.shape.is_empty()
     }
 
-    /// Fate of a datagram arriving at `dst` now: `None` drops it, `Some(wait)` is how long it
-    /// queues behind the rate cap of `dst` (or of the host `dst` shares).
+    /// Fate of a datagram arriving at `dst` now: `None` drops it, `Some(wait)` is how long it is
+    /// held on top of the link delay (rate-cap queue of `dst` or its host, plus overload delay).
     pub fn admit(&self, dst: usize) -> Option<Duration> {
         let Some(shape) = self.shape.get(&dst) else {
             return Some(Duration::ZERO);
@@ -206,14 +253,26 @@ impl LatencyConfig {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let host = shape.host.clone().unwrap_or_else(|| format!("node-{dst}"));
+        let arrival_pps = state.arrival_rate(&host, now);
         if shape.drops(state.in_burst.entry(dst).or_default()) {
             return None;
         }
+        let overload = shape
+            .overload
+            .as_ref()
+            .filter(|o| arrival_pps > o.above_pps);
+        if overload.is_some_and(|o| rand::rng().random::<f64>() < o.loss) {
+            return None;
+        }
+        let extra = overload
+            .and_then(|o| o.delay)
+            .map(|d| d.sample())
+            .unwrap_or_default();
         let Some(rate) = shape.rate_pps else {
-            return Some(Duration::ZERO);
+            return Some(extra);
         };
-        let now = Instant::now();
-        let host = shape.host.clone().unwrap_or_else(|| format!("node-{dst}"));
         let free = state.next_free.entry(host).or_insert(now);
         let start = (*free).max(now);
         let wait = start - now;
@@ -221,7 +280,7 @@ impl LatencyConfig {
             return None;
         }
         *free = start + Duration::from_secs_f64(1.0 / rate);
-        Some(wait)
+        Some(wait + extra)
     }
 
     /// Describe the delay, loss and rate cap applied to traffic arriving at `node`.
@@ -273,7 +332,18 @@ impl LatencyConfig {
             let delay = match entry {
                 RawNode::Delay(spec) => Some(spec),
                 RawNode::Shaped(s) => {
-                    let parsed = NodeShape::new(s.loss, s.burst, s.rate_pps, s.host)
+                    let overload = s
+                        .overload
+                        .map(|o| {
+                            Ok::<_, String>(Overload {
+                                above_pps: o.above_pps,
+                                delay: o.delay.as_deref().map(parse_delay).transpose()?,
+                                loss: o.loss,
+                            })
+                        })
+                        .transpose()
+                        .map_err(|e| format!("node {node}: {e}"))?;
+                    let parsed = NodeShape::new(s.loss, s.burst, s.rate_pps, s.host, overload)
                         .map_err(|e| format!("node {node}: {e}"))?;
                     shape.insert(node, parsed);
                     s.delay
@@ -326,6 +396,16 @@ struct RawShape {
     burst: Option<f64>,
     rate_pps: Option<f64>,
     host: Option<String>,
+    overload: Option<RawOverload>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOverload {
+    above_pps: f64,
+    delay: Option<String>,
+    #[serde(default)]
+    loss: f64,
 }
 
 #[derive(serde::Deserialize)]
@@ -609,7 +689,8 @@ per_node:
                 loss: 0.2,
                 burst: Some(3.0),
                 rate_pps: Some(50.0),
-                host: Some("dc-a".into())
+                host: Some("dc-a".into()),
+                overload: None,
             })
         );
         assert_eq!(
@@ -627,6 +708,9 @@ per_node:
             "per_node: { 1: { loss: 0.8, burst: 2 } }",
             "per_node: { 1: { rate_pps: 0 } }",
             "per_node: { 1: { lose: 0.1 } }",
+            "per_node: { 1: { overload: { above_pps: 10, loss: 2 } } }",
+            "per_node: { 1: { overload: { loss: 0.5 } } }",
+            "per_node: { 1: { overload: { above_pps: 10, delay: \"x\" } } }",
         ] {
             assert!(LatencyConfig::from_yaml(bad).is_err(), "accepted {bad}");
         }
@@ -692,6 +776,48 @@ per_node:
             Some(Duration::ZERO),
             "node 3 has its own budget"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn overload_should_start_above_the_threshold_and_end_when_traffic_stops() -> anyhow::Result<()>
+    {
+        let cfg = shaped(r#"per_node: { 1: { overload: { above_pps: 5, delay: "100ms" } } }"#)?;
+        let burst: Vec<Option<Duration>> = (0..10).map(|_| cfg.admit(1)).collect();
+        assert!(
+            burst[..5].iter().all(|w| *w == Some(Duration::ZERO)),
+            "{burst:?}"
+        );
+        assert!(
+            burst[5..]
+                .iter()
+                .all(|w| *w == Some(Duration::from_millis(100))),
+            "{burst:?}"
+        );
+        assert_eq!(
+            cfg.describe_inbound(1, 2).as_deref(),
+            Some("above 5 pps: +100ms")
+        );
+
+        std::thread::sleep(LOAD_WINDOW * 3);
+        assert_eq!(cfg.admit(1), Some(Duration::ZERO), "idle again");
+        Ok(())
+    }
+
+    #[test]
+    fn overload_loss_should_count_the_whole_host() -> anyhow::Result<()> {
+        let cfg = shaped(
+            r#"
+per_node:
+  1: { host: h, overload: { above_pps: 4, loss: 1 } }
+  2: { host: h, overload: { above_pps: 4, loss: 1 } }
+"#,
+        )?;
+        let fates: Vec<bool> = [1, 2, 1, 2, 1, 2]
+            .into_iter()
+            .map(|n| cfg.admit(n).is_some())
+            .collect();
+        assert_eq!(fates, [true, true, true, true, false, false]);
         Ok(())
     }
 
