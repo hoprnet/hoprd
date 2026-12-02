@@ -29,8 +29,8 @@ strategy:
         redeem_all_on_close: true
     - ChannelLifecycle:
         population:
-          min_open_channels: 5
-          target_open_channels: 20
+          min_open_channels: 30
+          target_open_channels: 35
         funding:
           sizing_mode:
             probabilistic:

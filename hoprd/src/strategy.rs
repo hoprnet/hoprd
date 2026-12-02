@@ -303,7 +303,7 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
     {
         use hopr_strategy::{
             auto_redeeming::AutoRedeemingStrategyConfig,
-            channel_lifecycle::{CapacitySizingMode, ChannelLifecycleConfig, FundingConfig},
+            channel_lifecycle::{CapacitySizingMode, ChannelLifecycleConfig, FundingConfig, PopulationConfig},
         };
         return MultiStrategyConfig {
             allow_recursive: false,
@@ -314,6 +314,11 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
                     ..Default::default()
                 }),
                 StrategyKind::ChannelLifecycle(Box::new(ChannelLifecycleConfig {
+                    population: PopulationConfig {
+                        min_open_channels: 30,
+                        target_open_channels: 35,
+                        ..Default::default()
+                    },
                     funding: FundingConfig {
                         sizing_mode: CapacitySizingMode::Probabilistic {
                             success_probability: 0.99,
