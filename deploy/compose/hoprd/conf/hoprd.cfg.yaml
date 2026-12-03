@@ -62,6 +62,8 @@ hopr:
   host:
     address:
       IPv4: 127.0.0.1 # NOTE: adapt this to reflect your public IP
+      # For a public IPv6 address use the IPv6 type instead, written without brackets:
+      # IPv6: "2001:db8::1"
     port: 9091 # NOTE: adapt this to reflect your public PORT - the value set in HOPRD_P2P_PORT
   safe_module:
     safe_address: "0x0000000000000000000000000000000000000000" # NOTE: fill in value

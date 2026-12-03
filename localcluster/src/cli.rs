@@ -113,7 +113,7 @@ pub struct Args {
     pub channel_management: ChannelManagement,
 
     /// REST API host to bind (use "auto" to bind 0.0.0.0 and advertise the container IP)
-    #[arg(long, default_value = "localhost")]
+    #[arg(long, default_value = "localhost", value_parser = parse_bare_host)]
     pub api_host: String,
 
     /// REST API base port (node index is added)
@@ -121,7 +121,7 @@ pub struct Args {
     pub api_port_base: u16,
 
     /// P2P host to bind (use "auto" to detect the container interface IP)
-    #[arg(long, default_value = "localhost")]
+    #[arg(long, default_value = "localhost", value_parser = parse_bare_host)]
     pub p2p_host: String,
 
     /// P2P base port (node index is added)
@@ -315,4 +315,36 @@ fn parse_funding_amount(s: &str) -> Result<String, String> {
         return Err("funding-amount must not be empty".to_string());
     }
     Ok(value.to_string())
+}
+
+/// Drops the brackets of a bracketed IPv6 host; the host is bracketed again wherever a port is
+/// appended.
+fn parse_bare_host(s: &str) -> Result<String, String> {
+    let bare = s
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .filter(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok());
+    Ok(bare.unwrap_or(s).to_owned())
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn bracketed_ipv6_hosts_lose_their_brackets() -> anyhow::Result<()> {
+        for (given, expected) in [
+            ("[::1]", "::1"),
+            ("::1", "::1"),
+            ("localhost", "localhost"),
+            ("[localhost]", "[localhost]"),
+        ] {
+            assert_eq!(
+                parse_bare_host(given).map_err(anyhow::Error::msg)?,
+                expected,
+                "host {given}"
+            );
+        }
+        Ok(())
+    }
 }

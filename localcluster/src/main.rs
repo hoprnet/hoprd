@@ -59,9 +59,8 @@ impl Cleanup {
 
 /// Resolve a `host:port` (e.g. `localhost`, `127.0.0.1`) to a single socket address.
 ///
-/// Prefers IPv4: hoprd binds its P2P host as IPv4 (it resolves domains like `localhost`
-/// to `127.0.0.1` and rejects IPv6 literals), so the relay must stay on the same address
-/// family — otherwise it would forward to `[::1]` while the node listens on `127.0.0.1`.
+/// Prefers IPv4: hoprd binds a domain such as `localhost` to its IPv4 address (`/dns4/`), so the
+/// relay must use the same family. An IPv6 literal resolves to itself.
 async fn resolve_socket(host: &str, port: u16) -> Result<SocketAddr> {
     let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
