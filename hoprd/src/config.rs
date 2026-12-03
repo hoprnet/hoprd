@@ -824,7 +824,7 @@ fn normalize_host_type(host: HostConfig) -> HostConfig {
             HostType::IPv4(value.trim().to_owned())
         }
         HostType::IPv4(value)
-            if value.parse::<std::net::Ipv4Addr>().is_err() && looks_like_domain(value.trim()) =>
+            if value.trim().parse::<std::net::Ipv4Addr>().is_err() && looks_like_domain(value.trim()) =>
         {
             tracing::warn!(host = %value, "host is configured as an IPv4 address but is a domain name, using the domain type");
             HostType::Domain(value.trim().to_owned())
