@@ -22,8 +22,8 @@ strategy:
         redeem_all_on_close: true
     - ChannelLifecycle:
         population:
-          min_open_channels: 30
-          target_open_channels: 35
+          min_open_channels: 20
+          target_open_channels: 30
         funding:
           sizing_mode:
             probabilistic:
@@ -32,9 +32,9 @@ strategy:
           topup_capacity: "512 MiB"
           lower_capacity_threshold: "512 MiB"
         finalizer:
-          finalize_max_concurrent: 5
+          finalize_max_concurrent: 10
         concurrency:
-          max_concurrent_actions: 5
+          max_concurrent_actions: 10
 hopr:
   network:
     probe_recheck_threshold: "120s"

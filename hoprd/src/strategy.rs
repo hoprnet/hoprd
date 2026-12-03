@@ -302,9 +302,8 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
     #[cfg(feature = "runtime-tokio")]
     {
         use hopr_strategy::{
-            auto_redeeming::AutoRedeemingStrategyConfig,
-            channel_lifecycle::{
-                CapacitySizingMode, ChannelLifecycleConfig, FundingConfig, PopulationConfig,
+            auto_redeeming::AutoRedeemingStrategyConfig, channel_lifecycle::{
+                CapacitySizingMode, ChannelLifecycleConfig, ConcurrencyConfig, FinalizerConfig, FundingConfig, PopulationConfig,
             },
         };
         return MultiStrategyConfig {
@@ -317,14 +316,22 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
                 }),
                 StrategyKind::ChannelLifecycle(Box::new(ChannelLifecycleConfig {
                     population: PopulationConfig {
-                        min_open_channels: 30,
-                        target_open_channels: 35,
+                        min_open_channels: 20,
+                        target_open_channels: 30,
                         ..Default::default()
                     },
                     funding: FundingConfig {
                         sizing_mode: CapacitySizingMode::Probabilistic {
                             success_probability: 0.99,
                         },
+                        ..Default::default()
+                    },
+                    concurrency: ConcurrencyConfig {
+                        max_concurrent_actions: 10,
+                        ..Default::default()
+                    },
+                    finalizer: FinalizerConfig {
+                        finalize_max_concurrent: 10,
                         ..Default::default()
                     },
                     ..Default::default()
