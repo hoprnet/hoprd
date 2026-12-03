@@ -4,7 +4,7 @@ use hopr_lib::{
     api::types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
     config::{
         HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig, ProbeConfig,
-        SafeModule, SessionGlobalConfig, TransportConfig,
+        SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
     },
     exports::transport::{
         HoprProtocolConfig, TagAllocatorConfig,
@@ -811,11 +811,37 @@ fn default_host() -> HostConfig {
     }
 }
 
+/// Re-types a host whose declared type does not match its content.
+///
+/// Upstream validation rejects a `Domain` that is an IPv4 literal and an `IPv4` that is a DNS name.
+/// Older versions accepted both, so a node configured that way must keep starting: the type is
+/// resolved from the content instead. Anything that is neither (empty, IPv6, garbage) is left
+/// untouched and fails upstream validation as before.
+fn normalize_host_type(host: HostConfig) -> HostConfig {
+    let address = match host.address {
+        HostType::Domain(value) if value.trim().parse::<std::net::Ipv4Addr>().is_ok() => {
+            tracing::warn!(host = %value, "host is configured as a domain but is an IPv4 address, using the IPv4 type");
+            HostType::IPv4(value.trim().to_owned())
+        }
+        HostType::IPv4(value)
+            if value.parse::<std::net::Ipv4Addr>().is_err() && looks_like_domain(value.trim()) =>
+        {
+            tracing::warn!(host = %value, "host is configured as an IPv4 address but is a domain name, using the domain type");
+            HostType::Domain(value.trim().to_owned())
+        }
+        other => other,
+    };
+    HostConfig {
+        address,
+        port: host.port,
+    }
+}
+
 impl From<UserHoprLibConfig> for HoprLibConfig {
     fn from(value: UserHoprLibConfig) -> Self {
         let supervision_defaults = SupervisorConfig::default();
         HoprLibConfig {
-            host: value.host,
+            host: normalize_host_type(value.host),
             publish: value.announce,
             safe_module: value.safe_module,
             protocol: HoprProtocolConfig {
@@ -1151,6 +1177,23 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[rstest]
+    #[case(HostType::Domain("1.2.3.45".into()), HostType::IPv4("1.2.3.45".into()))]
+    #[case(HostType::Domain(" 34.12.9.101".into()), HostType::IPv4("34.12.9.101".into()))]
+    #[case(HostType::IPv4("example.com".into()), HostType::Domain("example.com".into()))]
+    #[case(HostType::IPv4("1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
+    #[case(HostType::Domain("example.com".into()), HostType::Domain("example.com".into()))]
+    #[case(HostType::Domain("".into()), HostType::Domain("".into()))]
+    #[case(HostType::Domain("::1".into()), HostType::Domain("::1".into()))]
+    fn host_type_is_resolved_from_content(#[case] given: HostType, #[case] expected: HostType) {
+        let host = normalize_host_type(HostConfig {
+            address: given,
+            port: 9091,
+        });
+        assert_eq!(host.address, expected);
+        assert_eq!(host.port, 9091);
+    }
 
     pub fn example_cfg() -> anyhow::Result<HoprdConfig> {
         let safe_module = hopr_lib::config::SafeModule {
