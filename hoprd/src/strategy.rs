@@ -302,8 +302,10 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
     #[cfg(feature = "runtime-tokio")]
     {
         use hopr_strategy::{
-            auto_redeeming::AutoRedeemingStrategyConfig, channel_lifecycle::{
-                CapacitySizingMode, ChannelLifecycleConfig, ConcurrencyConfig, FinalizerConfig, FundingConfig, PopulationConfig,
+            auto_redeeming::AutoRedeemingStrategyConfig,
+            channel_lifecycle::{
+                CapacitySizingMode, ChannelLifecycleConfig, ConcurrencyConfig, FinalizerConfig,
+                FundingConfig, PopulationConfig,
             },
         };
         return MultiStrategyConfig {
