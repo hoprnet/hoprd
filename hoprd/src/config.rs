@@ -811,14 +811,41 @@ fn default_host() -> HostConfig {
     }
 }
 
-/// Re-types a host whose declared type does not match its content.
-///
-/// Upstream validation rejects a `Domain` that is an IPv4 literal and an `IPv4` that is a DNS name.
-/// Older versions accepted both, so a node configured that way must keep starting: the type is
-/// resolved from the content instead. Anything that is neither (empty, IPv6, garbage) is left
-/// untouched and fails upstream validation as before.
-fn normalize_host_type(host: HostConfig) -> HostConfig {
-    let address = match host.address {
+/// Re-types a host whose declared type does not match its content. Upstream rejects such hosts
+/// but older hoprd accepted them. Anything else is left to fail validation.
+pub(crate) fn normalize_host_type(host: HostConfig) -> HostConfig {
+    let address = retyped_ipv6_literal(&host.address)
+        .unwrap_or_else(|| retyped_as_ipv4_or_domain(host.address));
+    HostConfig {
+        address,
+        port: host.port,
+    }
+}
+
+/// An IPv6 literal of any type, bracketed or not, as canonical `IPv6`; IPv4-mapped as `IPv4`.
+fn retyped_ipv6_literal(address: &HostType) -> Option<HostType> {
+    let (HostType::Domain(value) | HostType::IPv4(value) | HostType::IPv6(value)) = address;
+    let trimmed = value.trim();
+    let ip: std::net::Ipv6Addr = trimmed
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .unwrap_or(trimmed)
+        .parse()
+        .ok()?;
+
+    let retyped = match ip.to_ipv4_mapped() {
+        Some(ipv4) => HostType::IPv4(ipv4.to_string()),
+        None => HostType::IPv6(ip.to_string()),
+    };
+    if &retyped != address {
+        tracing::warn!(host = %value, ?retyped, "host does not match its type, re-typing it");
+    }
+    Some(retyped)
+}
+
+/// Swaps a `Domain` holding an IPv4 literal and an `IPv4` holding a DNS name.
+fn retyped_as_ipv4_or_domain(address: HostType) -> HostType {
+    match address {
         HostType::Domain(value) if value.trim().parse::<std::net::Ipv4Addr>().is_ok() => {
             tracing::warn!(host = %value, "host is configured as a domain but is an IPv4 address, using the IPv4 type");
             HostType::IPv4(value.trim().to_owned())
@@ -831,10 +858,6 @@ fn normalize_host_type(host: HostConfig) -> HostConfig {
             HostType::Domain(value.trim().to_owned())
         }
         other => other,
-    };
-    HostConfig {
-        address,
-        port: host.port,
     }
 }
 
@@ -984,6 +1007,8 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 // swept up by `..Default::default()` for the same reason as the fields above.
                 latency_race_memory: HoprProtocolConfig::default().latency_race_memory,
                 relayer_health_weight: HoprProtocolConfig::default().relayer_health_weight,
+                // hoprnet#8780's silence detector only observes, so it keeps upstream's defaults.
+                return_relayer_silence: HoprProtocolConfig::default().return_relayer_silence,
                 output_priority: OutputPriorityConfig {
                     probe_share: value.network.probe_share,
                     ..HoprProtocolConfig::default().output_priority
@@ -1186,7 +1211,14 @@ mod tests {
     #[case(HostType::IPv4("1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
     #[case(HostType::Domain("example.com".into()), HostType::Domain("example.com".into()))]
     #[case(HostType::Domain("".into()), HostType::Domain("".into()))]
-    #[case(HostType::Domain("::1".into()), HostType::Domain("::1".into()))]
+    #[case(HostType::Domain("::1".into()), HostType::IPv6("::1".into()))]
+    #[case(HostType::Domain("[2001:DB8::1]".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv4(" 2001:db8:0::1".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv6("2001:db8::1".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::Domain("[not-an-ip]".into()), HostType::Domain("[not-an-ip]".into()))]
+    #[case(HostType::IPv6("[2001:DB8::1]".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv4("::ffff:1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
+    #[case(HostType::Domain("::ffff:1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
     fn host_type_is_resolved_from_content(#[case] given: HostType, #[case] expected: HostType) {
         let host = normalize_host_type(HostConfig {
             address: given,
@@ -1565,6 +1597,48 @@ min_incoming_ticket_price: "0.06 wxHOPR"
             codec.min_incoming_ticket_price,
             network.min_incoming_ticket_price
         );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(
+        "api:\n  host:\n    address:\n      IPv6: \"::1\"\n    port: 3001\n",
+        "[::1]:3001"
+    )]
+    #[case(
+        "api:\n  host:\n    address: !IPv6 \"2001:db8::1\"\n    port: 3001\n",
+        "[2001:db8::1]:3001"
+    )]
+    fn ipv6_api_host_should_parse_from_yaml_into_a_bindable_address(
+        #[case] api_section: &str,
+        #[case] listen_address: &str,
+    ) -> anyhow::Result<()> {
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str(&format!("blokli_url: http://localhost:8080\n{api_section}"))?;
+
+        assert_eq!(cfg.api.host.to_string(), listen_address);
+        listen_address.parse::<std::net::SocketAddr>()?;
+        cfg.api.validate()?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn ipv6_p2p_host_should_parse_from_yaml_and_reach_the_library_config() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nhopr:\n  host:\n    address:\n      IPv6: 2001:db8::1\n    port: 9091\n",
+        )?;
+
+        let lib_cfg = HoprLibConfig::from(cfg.hopr);
+        assert_eq!(
+            lib_cfg.host,
+            HostConfig {
+                address: HostType::IPv6("2001:db8::1".into()),
+                port: 9091,
+            }
+        );
+        assert!(lib_cfg.host.validate().is_ok());
+
         Ok(())
     }
 

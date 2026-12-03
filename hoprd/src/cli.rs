@@ -5,7 +5,7 @@ use std::{
 
 use clap::{ArgAction, Parser, builder::ValueParser};
 use hopr_chain_connector::Address;
-use hopr_lib::config::{HostConfig, HostType, looks_like_domain};
+use hopr_lib::config::{HostConfig, HostType};
 use hoprd_api::config::Auth;
 use serde::{Deserialize, Serialize};
 
@@ -21,20 +21,13 @@ pub const MINIMAL_API_TOKEN_LENGTH: usize = 8;
 /// Sentinel host for the session listen host that triggers local-IP auto-detection.
 ///
 /// Used by container deployments that cannot know their routable IP ahead of time:
-/// `auto` (or `auto:<port>`) is resolved to the node's primary non-loopback IPv4 in
-/// [`HoprdConfig::try_from`]. Native deployments that leave the value unset keep the
-/// `127.0.0.1:0` default.
+/// `auto` (or `auto:<port>`) is resolved by [`pick_local_ip`] in [`HoprdConfig::try_from`].
+/// Native deployments that leave the value unset keep the `127.0.0.1:0` default.
 pub const SESSION_LISTEN_HOST_AUTO: &str = "auto";
 
 fn parse_host(s: &str) -> Result<HostConfig, String> {
-    let host = s.split_once(':').map_or(s, |(h, _)| h);
-    if !(validator::ValidateIp::validate_ipv4(&host) || looks_like_domain(host)) {
-        return Err(format!(
-            "Given string {s} is not a valid host, should have a format: <ip>:<port> or <domain>(:<port>)"
-        ));
-    }
-
     HostConfig::from_str(s)
+        .map_err(|e| format!("{e}; expected <ipv4>:<port>, [<ipv6>]:<port> or <domain>:<port>"))
 }
 
 /// Parses the session listen host, additionally accepting the [`SESSION_LISTEN_HOST_AUTO`]
@@ -62,30 +55,61 @@ fn parse_session_listen_host(s: &str) -> Result<HostConfig, String> {
     parse_host(s)
 }
 
-/// Detects the node's primary non-loopback IPv4 address.
-///
-/// Mirrors the container entrypoint's historical `hostname -i` behavior: it returns the
-/// first non-loopback IPv4 reported by the host's network interfaces. Used to resolve the
-/// [`SESSION_LISTEN_HOST_AUTO`] sentinel into a concrete, advertisable address.
-fn detect_local_ipv4() -> anyhow::Result<IpAddr> {
-    if_addrs::get_if_addrs()
+/// Resolves [`SESSION_LISTEN_HOST_AUTO`] to a local address chosen by [`pick_local_ip`].
+fn detect_local_ip() -> anyhow::Result<IpAddr> {
+    let addresses = if_addrs::get_if_addrs()
         .context("failed to enumerate network interfaces")?
         .into_iter()
-        .map(|iface| iface.ip())
-        .find(|ip| ip.is_ipv4() && !ip.is_loopback())
-        .ok_or_else(|| anyhow!("no non-loopback IPv4 address found for session listen host"))
+        .map(|iface| iface.ip());
+
+    pick_local_ip(addresses).ok_or_else(|| {
+        anyhow!("no non-loopback IPv4 or routable IPv6 address found for session listen host")
+    })
+}
+
+/// The first non-loopback IPv4, like the entrypoint's former `hostname -i`, or on an IPv6-only
+/// host the first IPv6 that is neither loopback nor link-local.
+fn pick_local_ip(addresses: impl IntoIterator<Item = IpAddr>) -> Option<IpAddr> {
+    let (ipv4, ipv6): (Vec<IpAddr>, Vec<IpAddr>) = addresses
+        .into_iter()
+        .filter(|ip| !ip.is_loopback())
+        .partition(IpAddr::is_ipv4);
+
+    ipv4.into_iter().next().or_else(|| {
+        ipv6.into_iter()
+            .find(|ip| matches!(ip, IpAddr::V6(ipv6) if !ipv6.is_unicast_link_local()))
+    })
+}
+
+/// Builds the API host from `--apiHost`: a host without a port, IPv6 with or without brackets.
+fn api_host_config(host: &str, port: u16) -> anyhow::Result<HostConfig> {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .unwrap_or(host);
+    let host = if bare.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{bare}]")
+    } else if host.contains(':') {
+        return Err(anyhow!(
+            "invalid api host '{host}': expected an address or domain without a port (use --apiPort)"
+        ));
+    } else {
+        host.to_owned()
+    };
+
+    HostConfig::from_str(&format!("{host}:{port}")).map_err(|e| anyhow!("invalid api host: {e}"))
 }
 
 fn resolve_session_listen_host(
     host: HostConfig,
-    detect_local_ipv4: impl FnOnce() -> anyhow::Result<IpAddr>,
+    detect_local_ip: impl FnOnce() -> anyhow::Result<IpAddr>,
 ) -> anyhow::Result<std::net::SocketAddr> {
     match host.address {
-        HostType::IPv4(addr) => IpAddr::from_str(&addr)
+        HostType::IPv4(addr) | HostType::IPv6(addr) => IpAddr::from_str(&addr)
             .map(|ip| std::net::SocketAddr::new(ip, host.port))
             .map_err(|_| anyhow!("invalid default session listen IP address")),
         HostType::Domain(ref d) if d.eq_ignore_ascii_case(SESSION_LISTEN_HOST_AUTO) => {
-            detect_local_ipv4().map(|ip| std::net::SocketAddr::new(ip, host.port))
+            detect_local_ip().map(|ip| std::net::SocketAddr::new(ip, host.port))
         }
         HostType::Domain(_) => Err(anyhow!("default session listen must be an IP")),
     }
@@ -349,6 +373,7 @@ impl TryFrom<CliArgs> for HoprdConfig {
             tracing::debug!("loading default configuration");
             HoprdConfig::default()
         };
+        cfg.api.host = crate::config::normalize_host_type(cfg.api.host);
 
         // host
         if let Some(x) = value.host {
@@ -365,7 +390,7 @@ impl TryFrom<CliArgs> for HoprdConfig {
 
         if let Some(host) = value.default_session_listen_host {
             cfg.session_ip_forwarding.default_entry_listen_host =
-                resolve_session_listen_host(host, detect_local_ipv4)?;
+                resolve_session_listen_host(host, detect_local_ip)?;
         }
         if value.enable_explicit_path_sessions {
             cfg.api.enable_explicit_path_sessions = true;
@@ -393,10 +418,7 @@ impl TryFrom<CliArgs> for HoprdConfig {
             cfg.api.auth = Auth::Token(x);
         };
         if let Some(x) = value.api_host {
-            cfg.api.host = HostConfig::from_str(
-                format!("{}:{}", x.as_str(), hoprd_api::config::DEFAULT_API_PORT).as_str(),
-            )
-            .map_err(|e| anyhow!("invalid api host: {e}"))?;
+            cfg.api.host = api_host_config(&x, hoprd_api::config::DEFAULT_API_PORT)?;
         }
         if let Some(x) = value.api_port {
             cfg.api.host.port = x
@@ -470,6 +492,8 @@ impl TryFrom<CliArgs> for HoprdConfig {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+
+    use validator::Validate;
 
     use super::*;
     use crate::config::HoprdConfig;
@@ -558,6 +582,122 @@ mod tests {
             CliArgs::try_parse_from(["hoprd", "--defaultSessionListenHost", "example.com:9091"])?;
 
         assert!(HoprdConfig::try_from(args).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn concrete_ipv6_listen_host_passes_through() -> anyhow::Result<()> {
+        let args = CliArgs::try_parse_from(["hoprd", "--defaultSessionListenHost", "[::1]:1234"])?;
+        let cfg = HoprdConfig::try_from(args)?;
+
+        assert_eq!(
+            cfg.session_ip_forwarding.default_entry_listen_host,
+            "[::1]:1234".parse::<SocketAddr>()?
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn bracketed_ipv6_p2p_host_is_parsed() -> anyhow::Result<()> {
+        let args = CliArgs::try_parse_from(["hoprd", "--host", "[2001:db8::1]:9091"])?;
+
+        assert_eq!(
+            args.host,
+            Some(HostConfig {
+                address: HostType::IPv6("2001:db8::1".into()),
+                port: 9091,
+            })
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn unbracketed_ipv6_p2p_host_is_rejected_with_a_bracket_hint() -> anyhow::Result<()> {
+        let Err(error) = CliArgs::try_parse_from(["hoprd", "--host", "2001:db8::1:9091"]) else {
+            anyhow::bail!("an unbracketed IPv6 host must be rejected");
+        };
+
+        assert!(
+            error.to_string().contains("[<ipv6>]:<port>"),
+            "unexpected error: {error}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn api_host_with_a_port_is_rejected_with_a_port_hint() -> anyhow::Result<()> {
+        let args = CliArgs::try_parse_from(["hoprd", "--apiHost", "0.0.0.0:3001"])?;
+        let Err(error) = HoprdConfig::try_from(args) else {
+            anyhow::bail!("an api host with a port must be rejected");
+        };
+
+        assert!(
+            error.to_string().contains("--apiPort"),
+            "unexpected error: {error}"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn api_host_with_a_mismatched_type_in_the_config_file_is_re_typed() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            file.path(),
+            "blokli_url: http://localhost:8080\napi:\n  host:\n    address:\n      IPv4: localhost\n    port: 3001\n",
+        )?;
+        let args = CliArgs::try_parse_from([
+            "hoprd",
+            "--configurationFilePath",
+            &file.path().to_string_lossy(),
+        ])?;
+
+        let cfg = HoprdConfig::try_from(args)?;
+
+        assert_eq!(cfg.api.host.address, HostType::Domain("localhost".into()));
+        cfg.api.validate()?;
+
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case(&["--apiHost", "::1"], "[::1]:3001")]
+    #[case(&["--apiHost", "[::1]"], "[::1]:3001")]
+    #[case(&["--apiHost", "::1", "--apiPort", "4000"], "[::1]:4000")]
+    #[case(&["--apiHost", "0.0.0.0"], "0.0.0.0:3001")]
+    #[case(&["--apiHost", "localhost"], "localhost:3001")]
+    fn api_host_is_bound_with_brackets_around_ipv6(
+        #[case] flags: &[&str],
+        #[case] listen_address: &str,
+    ) -> anyhow::Result<()> {
+        let args = CliArgs::try_parse_from(std::iter::once("hoprd").chain(flags.iter().copied()))?;
+        let cfg = HoprdConfig::try_from(args)?;
+
+        assert_eq!(cfg.api.host.to_string(), listen_address);
+
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case(&["127.0.0.1", "::1", "fe80::1", "10.1.2.3", "2001:db8::5"], Some("10.1.2.3"))]
+    #[case(&["127.0.0.1", "::1", "fe80::1", "2001:db8::5"], Some("2001:db8::5"))]
+    #[case(&["::1", "fd00::7"], Some("fd00::7"))]
+    #[case(&["127.0.0.1", "::1", "fe80::1"], None)]
+    fn local_ip_prefers_ipv4_and_falls_back_to_a_routable_ipv6(
+        #[case] interfaces: &[&str],
+        #[case] expected: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let addresses = interfaces
+            .iter()
+            .map(|ip| ip.parse::<IpAddr>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = expected.map(str::parse::<IpAddr>).transpose()?;
+
+        assert_eq!(pick_local_ip(addresses), expected);
 
         Ok(())
     }

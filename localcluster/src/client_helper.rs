@@ -539,11 +539,7 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
 
     let data_dir = fs::canonicalize(config.data_dir).context("resolving data directory")?;
 
-    let api_client_host = if config.api_host == "0.0.0.0" {
-        "127.0.0.1"
-    } else {
-        config.api_host
-    };
+    let api_client_host = crate::summary::advertised_host(config.api_host);
 
     let mut nodes = Vec::new();
 
@@ -578,7 +574,7 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
             .arg("--apiPort")
             .arg(api_port.to_string())
             .arg("--host")
-            .arg(format!("{}:{}", config.p2p_host, p2p_port))
+            .arg(crate::summary::host_port(config.p2p_host, p2p_port))
             .arg("--password")
             .arg(config.identity_password)
             .stdout(Stdio::from(log_file))
@@ -591,7 +587,10 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
         debug!("starting hoprd node {} with command: {:?}", id, cmd);
         let child = cmd.spawn().context("failed to start hoprd")?;
         let api = HoprdApiClient::new(
-            format!("http://{}:{}", api_client_host, api_port),
+            format!(
+                "http://{}",
+                crate::summary::host_port(api_client_host, api_port)
+            ),
             config.api_token.clone(),
         )?;
 

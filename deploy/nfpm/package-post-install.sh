@@ -67,7 +67,7 @@ add_host_address_env_var() {
 		# Set the HOPRD_HOST variable
 		HOPRD_HOST="${public_ip}:${p2p_port}"
 	fi
-	append_env_data "# HOPRD_HOST is the public address and port of the HOPR node."
+	append_env_data "# HOPRD_HOST is the public address and port of the HOPR node: <ipv4>:<port>, [<ipv6>]:<port> or <domain>:<port>."
 	append_env_data "HOPRD_HOST=${HOPRD_HOST}\n"
 }
 
@@ -258,7 +258,8 @@ start_service() {
 # Function to show the HOPR node address
 show_summary() {
 	node_address=$(IDENTITY_PASSWORD=${HOPRD_PASSWORD} hopli identity read -d /etc/hoprd/ | grep "Identity addresses:" | awk -F '[\\[\\]]' '{print $2}')
-	hoprd_host=$(echo "${HOPRD_HOST}" | cut -d':' -f1)
+	# Drop the port; IPv6 keeps its brackets for the URL
+	hoprd_host="${HOPRD_HOST%:*}"
 	echo "*********************************************************************************************"
 	echo "***************************************        HOPR        **********************************"
 	echo "*********************************************************************************************"

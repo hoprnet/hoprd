@@ -729,13 +729,14 @@ const EXTRA_SECRETS: [([u8; 32], [u8; 32]); MAX_EXTRA_IDENTITIES] = [
 /// blokli sees the same multiaddr from the pre-announce and hoprd startup,
 /// allowing hoprd to receive `AlreadyAnnounced` and skip the on-chain announce.
 ///
-/// IP addresses use `/ip4/<addr>/udp/<port>/quic-v1`; all other values
-/// (including "localhost") use `/dns4/<host>/udp/<port>/quic-v1`.
+/// IPv4 addresses use `/ip4/<addr>/udp/<port>/quic-v1` and IPv6 addresses
+/// `/ip6/<addr>/udp/<port>/quic-v1`. All other values (including "localhost") use
+/// `/dns4/<host>/udp/<port>/quic-v1`, which is what hoprd derives for a name with an A record.
 fn build_announce_multiaddr(host: &str, port: u16) -> anyhow::Result<Multiaddr> {
-    let s = if host.parse::<std::net::IpAddr>().is_ok() {
-        format!("/ip4/{host}/udp/{port}/quic-v1")
-    } else {
-        format!("/dns4/{host}/udp/{port}/quic-v1")
+    let s = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => format!("/ip4/{ip}/udp/{port}/quic-v1"),
+        Ok(std::net::IpAddr::V6(ip)) => format!("/ip6/{ip}/udp/{port}/quic-v1"),
+        Err(_) => format!("/dns4/{host}/udp/{port}/quic-v1"),
     };
     s.parse().context("invalid pre-announce multiaddr")
 }
@@ -1454,6 +1455,23 @@ pub async fn generate(config: &GenerationConfig) -> anyhow::Result<GenerationOut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announce_multiaddr_uses_the_protocol_of_the_host_family() -> anyhow::Result<()> {
+        for (host, expected) in [
+            ("127.0.0.1", "/ip4/127.0.0.1/udp/9091/quic-v1"),
+            ("::1", "/ip6/::1/udp/9091/quic-v1"),
+            ("2001:DB8:0::1", "/ip6/2001:db8::1/udp/9091/quic-v1"),
+            ("localhost", "/dns4/localhost/udp/9091/quic-v1"),
+        ] {
+            assert_eq!(
+                build_announce_multiaddr(host, 9091)?.to_string(),
+                expected,
+                "host {host}"
+            );
+        }
+        Ok(())
+    }
 
     /// A file naming only the geometry leaves every settlement value consistent with the default.
     ///
