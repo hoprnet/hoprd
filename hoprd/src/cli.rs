@@ -21,7 +21,7 @@ pub const MINIMAL_API_TOKEN_LENGTH: usize = 8;
 /// Sentinel host for the session listen host that triggers local-IP auto-detection.
 ///
 /// Used by container deployments that cannot know their routable IP ahead of time:
-/// `auto` (or `auto:<port>`) is resolved by [`pick_local_ip`] in [`HoprdConfig::try_from`].
+/// `auto` (or `auto:<port>`) is resolved by `pick_local_ip` in [`HoprdConfig::try_from`].
 /// Native deployments that leave the value unset keep the `127.0.0.1:0` default.
 pub const SESSION_LISTEN_HOST_AUTO: &str = "auto";
 
