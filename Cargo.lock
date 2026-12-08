@@ -3555,7 +3555,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4896,7 +4896,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -5874,9 +5874,9 @@ dependencies = [
 
 [[package]]
 name = "hopr-api"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52fa34d384c9a17f088253c7f9292f940fef017f357f044ebcf67bb28a99ad05"
+checksum = "e52ead83eefb810d0de559826624a4ce0b391d971f1de0dcfa7b4a875ccab02b"
 dependencies = [
  "async-trait",
  "atomic_enum",
@@ -5917,6 +5917,38 @@ name = "hopr-chain-connector"
 version = "0.36.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "292fb334cf42162a75b8529c63c4a1868c66c00e3ed5045b900b88ab012edb17"
+dependencies = [
+ "ahash",
+ "anyhow",
+ "async-broadcast",
+ "async-trait",
+ "atomic_enum",
+ "blokli-client",
+ "const-hex",
+ "futures",
+ "futures-concurrency",
+ "futures-time",
+ "hopr-api",
+ "hopr-utilities 0.21.0",
+ "moka",
+ "parking_lot 0.12.5",
+ "petgraph",
+ "postcard",
+ "redb",
+ "serde",
+ "serde_json",
+ "smart-default",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "validator",
+]
+
+[[package]]
+name = "hopr-chain-connector"
+version = "0.37.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fccff497e6298f42339c755d7351b2c2ab7d7d41eed387f5ef2a44a027cab61"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6000,7 +6032,7 @@ dependencies = [
  "futures-time",
  "hex-literal",
  "hopr-api",
- "hopr-chain-connector",
+ "hopr-chain-connector 0.36.2",
  "hopr-ct-full-network",
  "hopr-network-graph",
  "hopr-ticket-manager",
@@ -6211,7 +6243,7 @@ dependencies = [
  "futures-concurrency",
  "futures-time",
  "hopr-api",
- "hopr-chain-connector",
+ "hopr-chain-connector 0.36.2",
  "hopr-utilities 0.21.0",
  "humantime-serde",
  "lazy_static",
@@ -6664,7 +6696,7 @@ dependencies = [
  "flagset",
  "futures",
  "home",
- "hopr-chain-connector",
+ "hopr-chain-connector 0.37.0",
  "hopr-ct-full-network",
  "hopr-lib",
  "hopr-network-graph",
@@ -6773,7 +6805,7 @@ dependencies = [
  "clap",
  "curvy-abi",
  "futures",
- "hopr-chain-connector",
+ "hopr-chain-connector 0.37.0",
  "hopr-lib",
  "hopr-session-server-forwarder",
  "hopr-strategy",

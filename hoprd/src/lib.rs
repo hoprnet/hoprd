@@ -156,6 +156,7 @@ pub async fn main_inner(cfg: HoprdConfig, hopr_keys: HoprKeys) -> anyhow::Result
                 // Blokli stops tracking a transaction after 5 minutes, so the local nonce is resynced
                 // with the on-chain one after that gap instead of staying ahead forever.
                 nonce_gap_tolerance: BlockchainConnectorConfig::default().nonce_gap_tolerance,
+                tx_timeout_floor: BlockchainConnectorConfig::default().tx_timeout_floor,
             },
             BlokliClient::new(
                 cfg.blokli_url.parse()?,
