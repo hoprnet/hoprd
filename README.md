@@ -53,6 +53,41 @@ nix develop -c cargo build
 cargo build --profile release
 ```
 
+### Reproducible builds
+
+The Linux release binaries are reproducible: anyone who builds the same commit with Nix gets byte-identical files, on any machine. Nix makes this possible:
+
+- `flake.lock` and `Cargo.lock` pin the Rust toolchain, every dependency, and the build tools.
+- Each build runs in the Nix sandbox, with no network access and nothing from the host system.
+- The build writes a fixed path into the binary in place of the local build directory.
+
+Each release tag points at the commit that CI built. The release uses the version in `Cargo.toml` as it is, so building the tag gives the same binary as the release.
+
+To check a release binary yourself, build its tag and compare the hash with the `.sha256` file published with the release:
+
+```bash
+version=5.0.7        # the release to check
+arch=x86_64-linux    # or aarch64-linux
+
+git clone https://github.com/hoprnet/hoprd && cd hoprd
+git checkout "v${version}"
+nix build ".#binary-hoprd-${arch}"
+sha256sum result/bin/hoprd
+curl -sL "https://github.com/hoprnet/hoprd/releases/download/v${version}/hoprd-${arch}.sha256"
+```
+
+The output also contains `hoprd-cfg` and `hoprd-api-schema`, which are released the same way.
+
+CI builds each architecture natively. To check the `aarch64-linux` binary, build it on an `aarch64-linux` machine. On an `x86_64-linux` machine, `binary-hoprd-aarch64-linux` is a cross build, which gives a different binary.
+
+To check that your own machine builds deterministically, build a second time and compare. Nix fails if the two results differ:
+
+```bash
+nix build .#binary-hoprd-x86_64-linux --rebuild
+```
+
+Builds with Cargo, the `hoprd-candidate` and development builds, and the macOS binaries are not part of this guarantee. The macOS binaries are code-signed.
+
 ## Configuration
 
 Generate default config:
