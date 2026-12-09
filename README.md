@@ -58,7 +58,7 @@ cargo build --profile release
 The Linux release binaries are built to be reproducible: anyone who builds the same commit with Nix on a Linux machine of the same architecture gets byte-identical files. Nix makes this possible:
 
 - `flake.lock` and `Cargo.lock` pin the Rust toolchain, every dependency, and the build tools.
-- Each build runs in the Nix sandbox, with no network access and nothing from the host system.
+- Each build runs in the Nix sandbox, with no network access and nothing from the host system. Nix enables the sandbox on Linux by default. If your Nix configuration sets `sandbox = false`, a build can use the network and host files, and its output may differ.
 - The build writes a fixed path into the binary in place of the local build directory.
 
 Each release tag points at the commit that CI built. The release uses the version in `Cargo.toml` as it is, so building the tag on the same architecture should give the same binary as the release.
