@@ -59,9 +59,8 @@ impl Cleanup {
 
 /// Resolve a `host:port` (e.g. `localhost`, `127.0.0.1`) to a single socket address.
 ///
-/// Prefers IPv4: hoprd binds its P2P host as IPv4 (it resolves domains like `localhost`
-/// to `127.0.0.1` and rejects IPv6 literals), so the relay must stay on the same address
-/// family — otherwise it would forward to `[::1]` while the node listens on `127.0.0.1`.
+/// Prefers IPv4: hoprd binds a domain such as `localhost` to its IPv4 address (`/dns4/`), so the
+/// relay must use the same family. An IPv6 literal resolves to itself.
 async fn resolve_socket(host: &str, port: u16) -> Result<SocketAddr> {
     let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
@@ -239,6 +238,8 @@ async fn main() -> Result<()> {
             // `auto`/`0.0.0.0` aren't resolvable hostnames; map to the same loopback the
             // rest of localcluster advertises so lookup_host never sees the sentinel.
             let relay_host = hoprd_localcluster::summary::advertised_host(&args.p2p_host);
+            let blocked = relay::watch_blocked_links(data_dir.join("blocked_links"));
+            let stalled = relay::watch_stalled_links(data_dir.join("stalled_links"));
             for id in 0..args.size {
                 let listen_port = port_base.checked_add(id as u16).ok_or_else(|| {
                     anyhow::anyhow!("relay listen port overflow: base + node id {id} exceeds u16")
@@ -258,6 +259,8 @@ async fn main() -> Result<()> {
                     target,
                     p2p_port_base: args.p2p_port_base,
                     latency: latency_cfg.clone(),
+                    blocked: blocked.clone(),
+                    stalled: stalled.clone(),
                 })
                 .await
                 .with_context(|| format!("failed to start latency relay for node {id}"))?;

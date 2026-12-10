@@ -26,6 +26,9 @@
 //! ... <snip>
 //! ```
 //!
+//! The P2P host address is one of `!IPv4 <address>`, `!IPv6 <address>` (written without
+//! brackets, e.g. `!IPv6 "2001:db8::1"`) or `!Domain <name>`.
+//!
 //! ## Validate an existing configuration YAML
 //!
 //! Validation reflects the *effective* configuration hoprd builds at startup:

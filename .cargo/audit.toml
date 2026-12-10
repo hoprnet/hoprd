@@ -2,15 +2,40 @@
 ignore = [
   "RUSTSEC-2024-0436", # 'paste' dependency in 'libp2p' [unmaintained]
   "RUSTSEC-2024-0388", # 'derivative' in 'alloy' [unmaintained],
-  "RUSTSEC-2025-0073", # 'alloy-dyn-abi' in 'alloy' - will be removed in 4.0
-  "RUSTSEC-2025-0137", # `alloy` - held back until removed, see https://github.com/hoprnet/hoprnet/issues/7707
-  "RUSTSEC-2026-0049", # `rustls-webpki` - needs alloy removal
   "RUSTSEC-2026-0118", # `hickory-proto` 0.25.2 pulled by libp2p-dns 0.44.0 -> libp2p 0.56.0; no fix for 0.25.x; cannot remove without a major libp2p bump
   "RUSTSEC-2026-0119", # same root cause as 0118 (different advisory DB version); hickory-proto 0.25.2 still pulled by libp2p 0.56.0; remove together with 0118 once libp2p is bumped past 0.56.0
+  # libp2p-dns 0.44 and libp2p-mdns 0.48 require Hickory 0.25.x. Remove these
+  # ignores when the libp2p dependency chain supports the fixes in Hickory >=0.26.2.
+  "RUSTSEC-2026-0487", # hickory-proto: panic on malformed ALPN text in SVCB/HTTPS records
+  "RUSTSEC-2026-0489", # hickory-proto: panic on a single-quote SVCB/HTTPS parameter value
+  "RUSTSEC-2026-0490", # hickory-proto: zone-file lexer panics on tokens of 4096+ characters
+  "RUSTSEC-2026-0491", # hickory-proto: memory amplification from DNS header record counts
+  "RUSTSEC-2026-0504", # hickory-proto: inverted NSEC3 comparison in DNSSEC validation
+  "RUSTSEC-2026-0505", # hickory-proto: NSEC3 owner names not checked against the zone in DNSSEC validation
+  "RUSTSEC-2026-0511", # hickory-proto: NXDOMAIN accepted for a proven empty non-terminal
+  "RUSTSEC-2026-0512", # hickory-proto: DNSSEC validation accepted an unrelated signed RRset as the answer
+  "RUSTSEC-2026-0514", # hickory-resolver 0.25.2: lookup returned records that failed DNSSEC validation; fixed in 0.26.2
+  # The following DNSSEC validation paths are not enabled in our Hickory 0.25.2
+  # feature graph (including workspace --all-features --target all). libp2p still
+  # requires 0.25.x; the fixes live in hickory-net >=0.26.2. Remove these ignores
+  # when libp2p migrates, and reassess before enabling Hickory DNSSEC features.
+  "RUSTSEC-2026-0530", # hickory-proto: parent-side NSEC at a zone cut accepted as proof of nonexistence
+  "RUSTSEC-2026-0531", # hickory-proto: child-side NSEC or NSEC3 accepted as proof that a delegation has no DS record
+  "RUSTSEC-2026-0532", # hickory-proto: parent-side NSEC3 at a zone cut accepted as proof of nonexistence
+  "RUSTSEC-2026-0549", # hickory-proto: NSEC3 NODATA at a zone apex accepted without a matching NSEC3 record
+  "RUSTSEC-2026-0550", # hickory-proto: unsigned NSEC or NSEC3 record used in a nonexistence proof
+  "RUSTSEC-2026-0551", # hickory-proto: records of a non-query DNS class marked secure without validation
   "RUSTSEC-2026-0173", # 'proc-macro-error2' [unmaintained]; pulled via alloy (alloy-sol-macro) and validator_derive 0.20 (validator 0.21.0 still pins validator_derive 0.20); no fix released yet
-  "RUSTSEC-2026-0221", # 'event-listener' 5.4.1 [unsound] - transitive via moka; upstream fix pending
-  "RUSTSEC-2026-0249", # 'smartstring' 1.0.1 [unmaintained] - transitive via opentelemetry-prometheus-text-exporter; no fix released yet
-  "RUSTSEC-2026-0253", # 'lru' 0.16.4 [unsound] - transitive via alloy-provider; remove together with the alloy removal (0137)
+  "RUSTSEC-2026-0253", # 'lru' 0.16.4 [unsound] - transitive via alloy-provider; remove together with the alloy removal
+  "RUSTSEC-2024-0449", # 'unsafe-libyaml' [unmaintained] - transitive via serde_yaml (deprecated) <- progenitor build-dep of rest-api-client; no fix, cannot remove without progenitor dropping serde_yaml
+  "RUSTSEC-2026-0387", # 'crypto-bigint' 0.5.5 via elliptic-curve 0.13 in 'alloy' (alloy 2.5.0 is newest and still pins k256 0.13.4); the 0.7.x instance is bumped to 0.7.10 - remove when alloy moves to elliptic-curve 0.14
+  "RUSTSEC-2026-0441", # 'pin-utils' 0.1.1 [unmaintained] - transitive via wasmtimer 0.4.3 <- alloy-contract; wasmtimer 0.4.3 is latest, no fix; remove together with the alloy removal
+  "RUSTSEC-2026-0542", # 'humantime' 2.4.0 [unmaintained] - transitive via humantime-serde 1.1.1 and console-subscriber 0.5.0; all are the latest releases, no fix
+  "RUSTSEC-2026-0543", # 'chrono' 0.4.45 [unmaintained] - direct dependency and the latest release; no maintained replacement adopted yet
+  # libp2p-identity 0.2.14 requires ed25519-dalek ^2.2, which requires curve25519-dalek ^4.
+  # The 5.x instance is bumped to 5.1.0 (the patched release). The 4.1.3 instance cannot
+  # move until libp2p-identity pulls ed25519-dalek 3. Remove this ignore when that lands.
+  "RUSTSEC-2026-0620", # curve25519-dalek: scalar multiplication arithmetic bug in the AVX-512 backend
 ]
 informational_warnings = ["unmaintained"]
 severity_threshold = "low"

@@ -78,6 +78,26 @@ Key config options:
 | `password`                   | Identity file password                                     |
 | `network`                    | Network to connect to (e.g. `dufour`)                      |
 
+### Public IPv6 address
+
+A node can listen on and announce one public IPv6 address. Bracket it on the command line and leave the brackets out in the config file:
+
+```bash
+hoprd --host '[2001:db8::1]:9091'   # or HOPRD_HOST='[2001:db8::1]:9091'
+```
+
+```yaml
+hopr:
+  host:
+    address:
+      IPv6: "2001:db8::1"
+    port: 9091
+```
+
+- Only peers with IPv6 connectivity can reach a node that announces an IPv6 address.
+- A domain is announced as `/dns4/` if it has an A record, otherwise as `/dns6/`. On an IPv6-only host, use the IPv6 address or an AAAA-only name.
+- In a container, enable IPv6 and publish the P2P port on IPv6. An address not on a local interface makes the node listen on `[::]`.
+
 ## REST API
 
 OpenAPI spec is generated at build time. Served at `http://localhost:3001/scalar` (Scalar UI) and `http://localhost:3001/swagger-ui` when the node is running.

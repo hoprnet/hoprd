@@ -313,7 +313,10 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
         use hopr_strategy::{
             auto_approval::AutoApprovalStrategyConfig,
             auto_redeeming::AutoRedeemingStrategyConfig,
-            channel_lifecycle::{CapacitySizingMode, ChannelLifecycleConfig, FundingConfig},
+            channel_lifecycle::{
+                CapacitySizingMode, ChannelLifecycleConfig, ConcurrencyConfig, FinalizerConfig,
+                FundingConfig, PopulationConfig,
+            },
         };
         return MultiStrategyConfig {
             allow_recursive: false,
@@ -325,10 +328,23 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
                 }),
                 StrategyKind::AutoApproval(AutoApprovalStrategyConfig::default()),
                 StrategyKind::ChannelLifecycle(Box::new(ChannelLifecycleConfig {
+                    population: PopulationConfig {
+                        min_open_channels: 20,
+                        target_open_channels: 30,
+                        ..Default::default()
+                    },
                     funding: FundingConfig {
                         sizing_mode: CapacitySizingMode::Probabilistic {
                             success_probability: 0.99,
                         },
+                        ..Default::default()
+                    },
+                    concurrency: ConcurrencyConfig {
+                        max_concurrent_actions: 10,
+                        ..Default::default()
+                    },
+                    finalizer: FinalizerConfig {
+                        finalize_max_concurrent: 10,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -399,19 +415,15 @@ where
     build_strategies_inner(cfg, node, chain_key)
 }
 
-// `chain_key` is unread unless a PIX pool is compiled in; see `build_strategies`. Both pools
-// take it now — the plain one signs its deposit transfers with it, and the Curvy one drives the
-// node's Safe through its permission module, whose `execTransactionFromModule` accepts no other
-// signer — so with neither, `chain_key` reaches nothing but the recursive call below, which is
-// what both of these lints are pointing at. Gated on the features rather than blanket-allowed,
-// so the day something else here needs the key, an unused one is still caught in the builds
-// that have it.
+// Only the `strategy-pix-test` pool signs with `chain_key` (hopr-strategy 9 dropped it from
+// `build_curvy`); otherwise it reaches only the recursive call. Gated on that feature so an
+// unused key is still caught in the build that reads it.
 #[cfg_attr(
-    not(any(feature = "strategy-pix-test", feature = "strategy-pix-curvy")),
+    not(feature = "strategy-pix-test"),
     allow(
         unused_variables,
         clippy::only_used_in_recursion,
-        reason = "only a PIX deposit pool signs with the node key"
+        reason = "only the plain PIX deposit pool signs with the node key"
     )
 )]
 fn build_strategies_inner<N>(
@@ -459,6 +471,10 @@ where
                 .build(Arc::clone(&node))?,
             ),
             #[cfg(feature = "runtime-tokio")]
+            #[allow(
+                deprecated,
+                reason = "hoprd still exposes AutoFunding as its own strategy kind; folding it into ChannelLifecycleStrategy changes the config surface"
+            )]
             StrategyKind::AutoFunding(sub_cfg) => strategies.push(
                 hopr_strategy::auto_funding::AutoFundingStrategy::new(
                     *sub_cfg,
@@ -475,6 +491,10 @@ where
                 .build(Arc::clone(&node))?,
             ),
             #[cfg(feature = "runtime-tokio")]
+            #[allow(
+                deprecated,
+                reason = "hoprd still exposes ClosureFinalizer as its own strategy kind; folding it into ChannelLifecycleStrategy changes the config surface"
+            )]
             StrategyKind::ClosureFinalizer(sub_cfg) => strategies.push(
                 hopr_strategy::channel_finalizer::ClosureFinalizerStrategy::new(
                     *sub_cfg,
@@ -513,7 +533,6 @@ where
                 let built = PixStrategy::new(sub_cfg.strategy.clone())
                     .build_curvy::<_, SpecDepositAddress>(
                         Arc::clone(&node),
-                        chain_key.clone(),
                         sub_cfg.pool.clone(),
                     )?;
                 strategies.push(built);
@@ -608,14 +627,16 @@ mod tests {
 
         // jura: ticket price 1e13 wei, win_prob 4e-6 (1/250 000)
         let jura = funding.resolve::<TestTransport>(wei(10_000_000_000_000), 4.0e-6);
-        assert_eq!(jura.initial_balance, wei(67_500_000_000_000_000_000));
-        assert_eq!(jura.topup_balance, wei(45_000_000_000_000_000_000));
+        assert_eq!(jura.initial_balance, wei(67_500_000_001_805_995_332));
+        assert_eq!(jura.topup_balance, wei(45_000_000_001_203_996_888));
         assert_eq!(
             jura.lower_balance_threshold,
-            wei(45_000_000_000_000_000_000)
+            wei(45_000_000_001_203_996_888)
         );
-        // 1e13 × 3 / 4e-6; the stakes above are 9 and 6 tickets.
-        assert_eq!(jura.face_value, wei(7_500_000_000_000_000_000));
+        // Face value is `1e13 × 3 / 4e-6`, divided exactly in U256 (hopr-strategy 5.4.0's
+        // `div_f64`). 4e-6 has no exact f64 form, so the quotient keeps a sub-nano-wxHOPR tail
+        // instead of a clean 7.5; the two stakes above are still exact 9× and 6× multiples of it.
+        assert_eq!(jura.face_value, wei(7_500_000_000_200_666_148));
 
         Ok(())
     }
@@ -748,7 +769,7 @@ strategies:
     #[test]
     fn pix_stanza_round_trips() -> anyhow::Result<()> {
         let before = MultiStrategyConfig {
-            strategies: vec![StrategyKind::Pix(Box::new(PixConfig::default()))],
+            strategies: vec![StrategyKind::Pix(Box::default())],
             ..hopr_default_strategies()
         };
         let after: MultiStrategyConfig =

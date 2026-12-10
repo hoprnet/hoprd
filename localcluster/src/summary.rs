@@ -126,9 +126,11 @@ impl ClusterSummary {
         let nodes = (0..args.size)
             .map(|id| {
                 let api_url = format!(
-                    "http://{}:{}",
-                    advertised_host(&args.api_host),
-                    args.api_port_base as usize + id
+                    "http://{}",
+                    host_port(
+                        advertised_host(&args.api_host),
+                        args.api_port_base as usize + id
+                    )
                 );
                 let mut node_admin_url =
                     format!("http://localhost:4677/node/info?apiEndpoint={api_url}");
@@ -141,7 +143,7 @@ impl ClusterSummary {
                     address: None,
                     api_url,
                     api_token: args.api_token.clone(),
-                    p2p: format!("{}:{}", advertised_host(&args.p2p_host), p2p_port_base + id),
+                    p2p: host_port(advertised_host(&args.p2p_host), p2p_port_base + id),
                     latency: latency.and_then(|cfg| cfg.describe_inbound(id, args.size)),
                     node_admin_url,
                     pid: None,
@@ -315,11 +317,22 @@ impl NodeSummary {
     }
 }
 
-/// `0.0.0.0` and `auto` (bind-all) are not routable for clients; advertise loopback instead.
+/// `0.0.0.0`, `::` and `auto` (bind-all) are not routable for clients; advertise loopback instead.
 pub fn advertised_host(host: &str) -> &str {
     match host {
         "0.0.0.0" | "auto" => "127.0.0.1",
+        "::" => "::1",
         other => other,
+    }
+}
+
+/// Joins a host and a port as `<host>:<port>`, bracketing an IPv6 host as URLs and hoprd's
+/// `--host` expect.
+pub fn host_port(host: &str, port: impl std::fmt::Display) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -354,6 +367,31 @@ mod tests {
                 password: "local-cluster".to_string(),
             }],
             error: None,
+        }
+    }
+
+    #[test]
+    fn host_port_brackets_only_ipv6_hosts() {
+        for (host, expected) in [
+            ("127.0.0.1", "127.0.0.1:3001"),
+            ("localhost", "localhost:3001"),
+            ("::1", "[::1]:3001"),
+            ("2001:db8::1", "[2001:db8::1]:3001"),
+        ] {
+            assert_eq!(host_port(host, 3001), expected, "host {host}");
+        }
+    }
+
+    #[test]
+    fn bind_all_hosts_are_advertised_as_loopback_of_the_same_family() {
+        for (host, expected) in [
+            ("0.0.0.0", "127.0.0.1"),
+            ("auto", "127.0.0.1"),
+            ("::", "::1"),
+            ("::1", "::1"),
+            ("localhost", "localhost"),
+        ] {
+            assert_eq!(advertised_host(host), expected, "host {host}");
         }
     }
 

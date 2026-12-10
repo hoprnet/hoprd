@@ -4,13 +4,17 @@ use hopr_lib::{
     api::types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
     config::{
         HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig, ProbeConfig,
-        SafeModule, SessionGlobalConfig, TransportConfig,
+        SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
     },
     exports::transport::{
         HoprProtocolConfig, TagAllocatorConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
+        output_priority::OutputPriorityConfig,
+        path::PathPlannerConfig,
+        protocol::PacketPipelineConfig,
         session::{IncomingSessionPixConfig, PixFillConfig, SupervisorConfig},
     },
+    mixer::{MixerType, UniformConfig},
 };
 use hopr_session_server_forwarder::config::SessionIpForwardingConfig;
 use hoprd_api::config::{Api, Auth};
@@ -147,11 +151,26 @@ fn default_session_establish_max_retries() -> usize {
 }
 
 fn default_probe_recheck_threshold() -> Duration {
-    Duration::from_secs(60)
+    Duration::from_secs(120)
 }
 
-fn default_probe_interval() -> Duration {
-    Duration::from_secs(30)
+fn default_loopback_window() -> Duration {
+    Duration::from_secs(120)
+}
+
+// hoprd's own probing defaults, pinned rather than read from upstream: together they set what a
+// node spends on probe tickets, which an upstream default change must not raise silently. At these
+// values a node sends about 2 generated probes per second.
+fn default_probe_pace() -> Duration {
+    Duration::from_millis(500)
+}
+
+fn default_probe_dial() -> f64 {
+    1.0
+}
+
+fn default_probe_share() -> f64 {
+    0.1
 }
 
 fn default_outgoing_ticket_winning_prob() -> Option<f64> {
@@ -163,26 +182,101 @@ fn default_outgoing_ticket_winning_prob() -> Option<f64> {
         .map(|p| p.as_f64())
 }
 
+/// hoprd only ever exposes the uniform-delay engine's knobs (`min_delay`, `delay_range`), never
+/// `hopr_lib`'s Poisson tuning, so this builds `MixerType::Uniform` explicitly rather than relying
+/// on `MixerConfig::default()`'s own engine choice.
 fn build_mixer_cfg_from_env() -> MixerConfig {
-    let defaults = MixerConfig::default();
+    let defaults = UniformConfig::default();
+    let min_delay = std::env::var("HOPR_INTERNAL_MIXER_MINIMUM_DELAY_IN_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(defaults.min_delay);
+    let delay_range = std::env::var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(defaults.delay_range);
+    let capacity = std::env::var("HOPR_INTERNAL_MIXER_CAPACITY")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&c| c > 0)
+        .unwrap_or(MixerConfig::default().capacity);
+
     MixerConfig {
-        min_delay: std::env::var("HOPR_INTERNAL_MIXER_MINIMUM_DELAY_IN_MS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(defaults.min_delay),
-        delay_range: std::env::var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(defaults.delay_range),
-        capacity: std::env::var("HOPR_INTERNAL_MIXER_CAPACITY")
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .filter(|&c| c > 0)
-            .unwrap_or(defaults.capacity),
-        ..defaults
+        capacity,
+        mixer_type: MixerType::Uniform(UniformConfig {
+            min_delay,
+            delay_range,
+        }),
     }
+}
+
+/// The pre-#8569 flat mixer shape: `min_delay`/`delay_range`/`capacity` directly on the mixer
+/// section, uniform-only (hoprd never exposed any other engine). Kept only so
+/// [`deserialize_mixer_config`] can still load a config file saved before the upstream
+/// `MixerConfig` refactor into `{ capacity, mixer_type }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct LegacyMixerConfig {
+    #[serde(with = "humantime_serde")]
+    min_delay: Duration,
+    #[serde(with = "humantime_serde")]
+    delay_range: Duration,
+    capacity: usize,
+}
+
+impl Default for LegacyMixerConfig {
+    fn default() -> Self {
+        let uniform = UniformConfig::default();
+        Self {
+            min_delay: uniform.min_delay,
+            delay_range: uniform.delay_range,
+            capacity: MixerConfig::default().capacity,
+        }
+    }
+}
+
+/// The current `{ capacity, mixer_type }` shape with `mixer_type` optional. Upstream's serde default
+/// for an absent `mixer_type` is Poisson, so [`deserialize_mixer_config`] fills in the uniform
+/// engine instead.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurrentMixerConfig {
+    capacity: usize,
+    mixer_type: Option<MixerType>,
+}
+
+/// Accepts either the current `{ capacity, mixer_type }` mixer shape or the pre-#8569 flat
+/// `{ min_delay, delay_range, capacity }` shape, so an existing node's saved config.yaml keeps
+/// loading across the upstream mixer-engine refactor. Legacy configs always map onto the uniform
+/// engine, matching their pre-refactor (and only ever) behavior.
+fn deserialize_mixer_config<'de, D>(deserializer: D) -> Result<MixerConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MixerConfigCompat {
+        Current(CurrentMixerConfig),
+        Legacy(LegacyMixerConfig),
+    }
+
+    Ok(match MixerConfigCompat::deserialize(deserializer)? {
+        MixerConfigCompat::Current(cfg) => MixerConfig {
+            capacity: cfg.capacity,
+            mixer_type: cfg
+                .mixer_type
+                .unwrap_or_else(|| MixerType::Uniform(UniformConfig::default())),
+        },
+        MixerConfigCompat::Legacy(legacy) => MixerConfig {
+            capacity: legacy.capacity,
+            mixer_type: MixerType::Uniform(UniformConfig {
+                min_delay: legacy.min_delay,
+                delay_range: legacy.delay_range,
+            }),
+        },
+    })
 }
 
 /// User-facing PIX global configuration (wraps upstream [`PixGlobalConfig`] which has `serde(skip)`).
@@ -305,6 +399,29 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_max_deposit_wait())]
     #[serde(default = "default_pix_max_deposit_wait", with = "humantime_serde")]
     pub max_deposit_wait: Duration,
+    /// How long the Exit keeps a funded PIX Session after its data plane ends, so a client
+    /// reconnecting under the same pseudonym can take it over and keep its paid cycle.
+    ///
+    /// Once the window ends without a takeover, the Session drains or closes as
+    /// [`drain_after_close`](Self::drain_after_close) says, and a later reconnect under the same
+    /// pseudonym is refused as not resumable: the client continues under a fresh one and pays
+    /// again. `0` disables detaching, and with it every takeover.
+    ///
+    /// Capped at half the session idle timeout
+    /// ([`session_idle_timeout`](UserHoprNetworkConfig::session_idle_timeout)), which would
+    /// otherwise evict the slot before the window ran out. The cap is applied by upstream at
+    /// runtime, with a warning logged when it takes effect; the configured value is passed through
+    /// unchanged and is not rejected here.
+    ///
+    /// Not free: a detached Session keeps its slot, its cycle budget
+    /// ([`max_live_cycle_bytes`](Self::max_live_cycle_bytes)) and its SURBs, and the fill keeps
+    /// spending them into the funded cycle for up to this long, at the cost of some of the client's
+    /// quota.
+    ///
+    /// Default is upstream's, 60 seconds.
+    #[default(default_pix_resume_window())]
+    #[serde(default = "default_pix_resume_window", with = "humantime_serde")]
+    pub resume_window: Duration,
     /// Ceiling on the live Exit-side reconstructor state this node commits to, in bytes.
     ///
     /// This, and not `maximum_sessions`, is what bounds how many PIX Sessions the node accepts: a
@@ -356,6 +473,23 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_max_served_without_progress())]
     #[serde(default = "default_pix_max_served_without_progress")]
     pub max_served_without_progress: u64,
+    /// Packets the Exit serves a Session for free while its current front cycle is unfunded, before
+    /// its egress gate blocks until the deposit confirms on chain.
+    ///
+    /// The free allowance an Exit grants so the application is not held up for as long as a deposit
+    /// takes to land. A Session gets it when it starts, and again for an unfunded successor after a
+    /// paid cycle leaves the front; retiring an unfunded front does not grant it again. Each packet
+    /// carries up to 1452 bytes of Session data, so the 10000 default is ≈14.5 MB.
+    ///
+    /// `0` is strict prepay: the Exit answers nothing until a sufficient deposit is confirmed. The
+    /// funding handshake bypasses the gate, so a zero budget stalls the application but never the
+    /// deposit. Upstream caps the effective budget at `target_useful_shares - 1`, which is in the
+    /// hundreds of thousands at production PIX dimensions.
+    ///
+    /// Default is upstream's 10000 packets.
+    #[default(default_pix_max_predeposit_packets())]
+    #[serde(default = "default_pix_max_predeposit_packets")]
+    pub max_predeposit_packets: u64,
     /// Number of SSAs this node, acting as an Exit, asks the Entry to commit to in one request.
     ///
     /// Batching amortizes the round trip over several deposit cycles, at the cost of holding that
@@ -491,6 +625,9 @@ fn default_pix_max_ssa_delivery_time() -> Duration {
 fn default_pix_max_deposit_wait() -> Duration {
     SupervisorConfig::default().max_deposit_wait
 }
+fn default_pix_resume_window() -> Duration {
+    IncomingSessionPixConfig::default().resume_window
+}
 fn default_pix_max_recovery_time() -> Duration {
     SupervisorConfig::default().max_recovery_time
 }
@@ -499,6 +636,9 @@ fn default_pix_ssas_per_request() -> usize {
 }
 fn default_pix_max_served_without_progress() -> u64 {
     SupervisorConfig::default().max_served_without_progress
+}
+fn default_pix_max_predeposit_packets() -> u64 {
+    SupervisorConfig::default().max_predeposit_packets
 }
 fn default_pix_allow_dynamic_ssa_batches() -> bool {
     SupervisorConfig::default().allow_dynamic_ssa_batches
@@ -537,10 +677,56 @@ pub struct UserHoprNetworkConfig {
     #[default(default_probe_recheck_threshold())]
     #[serde(default = "default_probe_recheck_threshold", with = "humantime_serde")]
     pub probe_recheck_threshold: Duration,
-    /// The delay between individual probing rounds for neighbor discovery
-    #[default(default_probe_interval())]
-    #[serde(default = "default_probe_interval", with = "humantime_serde")]
-    pub probe_interval: Duration,
+    /// Deprecated and ignored.
+    ///
+    /// Probes are generated on demand since hopr-ct-full-network 0.12 and paced by hopr-lib's
+    /// `ProbeConfig::pace`, so no probing round is left for this interval to time. It is still
+    /// accepted, with any value, so that configs written for earlier versions keep the node
+    /// starting; the node logs a warning when it is set.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "humantime_serde"
+    )]
+    pub probe_interval: Option<Duration>,
+    /// Spacing between generated probes at a `probe_dial` of 1.0.
+    ///
+    /// Probes are generated on demand, so this is the only clock on probing: probes go out
+    /// `probe_pace / probe_dial` apart. `0s` removes the spacing, and probes then go out as fast as
+    /// the parallel-probe limit allows.
+    #[default(default_probe_pace())]
+    #[serde(default = "default_probe_pace", with = "humantime_serde")]
+    pub probe_pace: Duration,
+    /// Multiplier on the probing rate set by `probe_pace`, applied when the node starts.
+    ///
+    /// `2.0` probes twice as often, `0.1` a tenth as often. `0` stops generated probing; manual
+    /// pings still work. Must be a finite number that is not negative.
+    #[default(default_probe_dial())]
+    #[serde(default = "default_probe_dial")]
+    pub probe_dial: f64,
+    /// Share of the outgoing packet slots kept for probes while session data is queued.
+    ///
+    /// A floor, not a cap: when no session data waits, probes go out at the `probe_pace` /
+    /// `probe_dial` rate. `0.1` lets 9 session packets go before each probe; `0` sends probes only
+    /// when no session data waits. Must be finite and in `0.0..=0.5`.
+    #[default(default_probe_share())]
+    #[serde(default = "default_probe_share")]
+    pub probe_share: f64,
+    /// How long the loopback probe outcomes over a channel are counted.
+    ///
+    /// A longer window delays noticing that a relay stopped returning probes by up to the added span.
+    #[default(default_loopback_window())]
+    #[serde(default = "default_loopback_window", with = "humantime_serde")]
+    pub loopback_window: Duration,
+    /// Candidate-path and weighting policy used by CT traffic and automatic routing.
+    ///
+    /// A CT node that must keep remote relayers observable can raise
+    /// `latency_halflife` and `max_cached_paths`: the first avoids making a
+    /// high-RTT path effectively weightless and the second widens the enumerated
+    /// candidate set; whether a slow path is then dropped is decided by the
+    /// latency prune controlled by `min_paths_anonymity_floor`.
+    #[serde(default)]
+    pub path_planner: PathPlannerConfig,
     /// Should local addresses be announced on-chain?
     #[serde(default)]
     pub announce_local_addresses: bool,
@@ -566,9 +752,13 @@ pub struct UserHoprNetworkConfig {
     ///
     /// Controls the minimum delay, delay spread, and buffer capacity of the HOPR packet mixer.
     /// When omitted from the config file, falls back to `HOPR_INTERNAL_MIXER_*` env vars,
-    /// then to compiled-in defaults (0 ms min, 20 ms spread, 20 000 capacity).
+    /// then to compiled-in defaults (0 ms min, 20 ms spread, 20 000 capacity). Accepts either the
+    /// current nested shape or the pre-#8569 flat one.
     #[default(build_mixer_cfg_from_env())]
-    #[serde(default = "build_mixer_cfg_from_env")]
+    #[serde(
+        default = "build_mixer_cfg_from_env",
+        deserialize_with = "deserialize_mixer_config"
+    )]
     pub mixer: MixerConfig,
     /// PIX global configuration.
     #[serde(default)]
@@ -596,14 +786,17 @@ pub struct UserHoprLibConfig {
     /// Various HOPR-network and transport-related configuration options.
     #[serde(default)]
     pub network: UserHoprNetworkConfig,
-    /// Path to a file that acts as incoming ticket storage.
+    /// Path to a file that stores the unredeemed incoming tickets and the outgoing ticket indices.
     ///
     /// The file will be in the `redb` file format and can contain already existing tickets.
     /// If the file does not exist, it will be created.
     ///
-    /// If omitted, a temporary file will be created and deleted on application exit.
+    /// If omitted, `tickets.redb` inside the data directory (`db.data`) is used. If no data directory
+    /// is set either, a temporary file is created and deleted on application exit: the node then loses
+    /// its unredeemed tickets and issues already used outgoing ticket indices again after a restart.
     ///
-    /// Make sure the file is secure and not accessible by unauthorized users on production.
+    /// The file must not be shared between nodes. Make sure the file is secure and not accessible
+    /// by unauthorized users on production.
     #[serde(default)]
     pub ticket_storage_file: Option<String>,
 }
@@ -618,11 +811,61 @@ fn default_host() -> HostConfig {
     }
 }
 
+/// Re-types a host whose declared type does not match its content. Upstream rejects such hosts
+/// but older hoprd accepted them. Anything else is left to fail validation.
+pub(crate) fn normalize_host_type(host: HostConfig) -> HostConfig {
+    let address = retyped_ipv6_literal(&host.address)
+        .unwrap_or_else(|| retyped_as_ipv4_or_domain(host.address));
+    HostConfig {
+        address,
+        port: host.port,
+    }
+}
+
+/// An IPv6 literal of any type, bracketed or not, as canonical `IPv6`; IPv4-mapped as `IPv4`.
+fn retyped_ipv6_literal(address: &HostType) -> Option<HostType> {
+    let (HostType::Domain(value) | HostType::IPv4(value) | HostType::IPv6(value)) = address;
+    let trimmed = value.trim();
+    let ip: std::net::Ipv6Addr = trimmed
+        .strip_prefix('[')
+        .and_then(|bracketed| bracketed.strip_suffix(']'))
+        .unwrap_or(trimmed)
+        .parse()
+        .ok()?;
+
+    let retyped = match ip.to_ipv4_mapped() {
+        Some(ipv4) => HostType::IPv4(ipv4.to_string()),
+        None => HostType::IPv6(ip.to_string()),
+    };
+    if &retyped != address {
+        tracing::warn!(host = %value, ?retyped, "host does not match its type, re-typing it");
+    }
+    Some(retyped)
+}
+
+/// Swaps a `Domain` holding an IPv4 literal and an `IPv4` holding a DNS name.
+fn retyped_as_ipv4_or_domain(address: HostType) -> HostType {
+    match address {
+        HostType::Domain(value) if value.trim().parse::<std::net::Ipv4Addr>().is_ok() => {
+            tracing::warn!(host = %value, "host is configured as a domain but is an IPv4 address, using the IPv4 type");
+            HostType::IPv4(value.trim().to_owned())
+        }
+        HostType::IPv4(value)
+            if value.trim().parse::<std::net::Ipv4Addr>().is_err()
+                && looks_like_domain(value.trim()) =>
+        {
+            tracing::warn!(host = %value, "host is configured as an IPv4 address but is a domain name, using the domain type");
+            HostType::Domain(value.trim().to_owned())
+        }
+        other => other,
+    }
+}
+
 impl From<UserHoprLibConfig> for HoprLibConfig {
     fn from(value: UserHoprLibConfig) -> Self {
         let supervision_defaults = SupervisorConfig::default();
         HoprLibConfig {
-            host: value.host,
+            host: normalize_host_type(value.host),
             publish: value.announce,
             safe_module: value.safe_module,
             protocol: HoprProtocolConfig {
@@ -638,13 +881,26 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                             .and_then(|v| WinningProbability::try_from_f64(v).ok()),
                         outgoing_ticket_price: value.network.outgoing_ticket_price,
                         min_incoming_ticket_price: value.network.min_incoming_ticket_price,
+                        // Bounded replay detection, added upstream with hoprnet#8590: a sharded
+                        // tag filter whose capacity and shard count are sized upstream against the
+                        // deployed profile. Named so a new upstream field fails to compile here.
+                        replay_filter: Default::default(),
+                    },
+                    pipeline: PacketPipelineConfig {
+                        // Tighter than the library default, which errs long because it cannot know
+                        // the session frame timeout. Ours is 3 s, past which a held return packet
+                        // is discarded by the receiver anyway -- so waiting longer cannot deliver
+                        // it and only holds up every other packet this node originates, since
+                        // routing resolution preserves submission order.
+                        surb_resolution_wait: Some(Duration::from_secs(1)),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },
                 // Simulated transit-latency shim (testing only); production leaves it disabled.
                 transit_latency: None,
                 probe: ProbeConfig {
-                    interval: value.network.probe_interval,
+                    pace: value.network.probe_pace,
                     recheck_threshold: value.network.probe_recheck_threshold,
                     ..Default::default()
                 },
@@ -673,6 +929,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                     quota_range: value.network.incoming_session_pix.quota_range_min
                         ..=value.network.incoming_session_pix.quota_range_max,
                     max_live_cycle_bytes: value.network.incoming_session_pix.max_live_cycle_bytes,
+                    resume_window: value.network.incoming_session_pix.resume_window,
                     supervision: SupervisorConfig {
                         max_ssa_delivery_time: value
                             .network
@@ -689,29 +946,26 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                             .network
                             .incoming_session_pix
                             .max_served_without_progress,
-                        // The rest of the supervision policy is left where upstream put it, and
-                        // named rather than swept up by `..Default::default()` for the reason
-                        // `reconstructor` above is: the exhaustive literal is what turns a new
-                        // upstream field into a compile error here instead of a silent default.
-                        //
-                        // Two of them are the reconstructor's other half — `max_recovery_idle` must
-                        // sit between its `max_ack_await_time` and its `unused_verifier_lifetime`,
-                        // and `tombstone_retention_window` must clear the former — so exposing
-                        // either while `reconstructor` above stays pinned to upstream's defaults
-                        // would only be a way to break a pairing `validate` then rejects. Three are
-                        // unreachable below a batch size of two, which is not hoprd's default. The
-                        // last is a latency-versus-exposure dial with no second half to disagree
-                        // with, left alone because upstream's number is sized against the deployed
-                        // profile and hoprd has nothing to add to it.
+                        max_predeposit_packets: value
+                            .network
+                            .incoming_session_pix
+                            .max_predeposit_packets,
+                        // Upstream defaults, named so a new upstream field fails to compile here.
+                        // Some pair with the pinned reconstructor; exposing them breaks `validate`.
+                        // Three more only apply at a batch size of two or more, not hoprd's default.
+                        // `commitment_recommit_interval` is sized upstream for the deployed profile.
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
-                        max_predeposit_packets: supervision_defaults.max_predeposit_packets,
                         tombstone_retention_window: supervision_defaults.tombstone_retention_window,
                         commitment_recommit_interval: supervision_defaults
                             .commitment_recommit_interval,
+                        ssa_request_resend_interval: supervision_defaults
+                            .ssa_request_resend_interval,
+                        max_opening_ssa_request_resends: supervision_defaults
+                            .max_opening_ssa_request_resends,
                         // Four of the seven are hoprd dials: whether the Exit fills at all, the
                         // ceiling on what it originates for itself, whether a close mid-cycle
                         // drains or tears down, and where in `max_recovery_time` fill aims to be
@@ -741,12 +995,24 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         },
                     },
                 },
-                path_planner: Default::default(),
+                path_planner: value.network.path_planner,
                 counter_flush_interval: HoprProtocolConfig::default().counter_flush_interval,
                 // Same standing as `counter_flush_interval` above: an interval at which telemetry
                 // is folded into the network graph, not a knob hoprd exposes. Taken from upstream's
                 // default rather than restated, so the number lives in one place.
                 surb_flush_interval: HoprProtocolConfig::default().surb_flush_interval,
+                // Relayer health is the path planner's mitigation for a relayer that stops replying
+                // (hoprnet#8595). Both knobs stay at upstream's defaults: `1.0` is "as judged", and
+                // `4` is how many races are remembered when judging a relayer. Named rather than
+                // swept up by `..Default::default()` for the same reason as the fields above.
+                latency_race_memory: HoprProtocolConfig::default().latency_race_memory,
+                relayer_health_weight: HoprProtocolConfig::default().relayer_health_weight,
+                // hoprnet#8780's silence detector only observes, so it keeps upstream's defaults.
+                return_relayer_silence: HoprProtocolConfig::default().return_relayer_silence,
+                output_priority: OutputPriorityConfig {
+                    probe_share: value.network.probe_share,
+                    ..HoprProtocolConfig::default().output_priority
+                },
                 mixer: value.network.mixer,
                 stream: Default::default(),
             },
@@ -757,7 +1023,35 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
 
 impl Validate for UserHoprLibConfig {
     fn validate(&self) -> Result<(), ValidationErrors> {
-        HoprLibConfig::from(self.clone()).validate()
+        let lib_cfg = HoprLibConfig::from(self.clone());
+        let mut errors = match lib_cfg.validate() {
+            Ok(()) => ValidationErrors::new(),
+            Err(errors) => errors,
+        };
+
+        // The node applies the same checks at startup, so fail here instead of after chain sync.
+        let network = &self.network;
+        if let Err(error) = hopr_network_graph::validate_loopback_window(network.loopback_window) {
+            errors.add(
+                "loopback_window",
+                ValidationError::new("loopback_window").with_message(error.into()),
+            );
+        }
+        if !(network.probe_dial.is_finite() && network.probe_dial >= 0.0) {
+            errors.add(
+                "probe_dial",
+                ValidationError::new("probe_dial").with_message(
+                    "probe_dial must be a finite number, 0 or above (0 stops generated probing)"
+                        .into(),
+                ),
+            );
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -799,6 +1093,31 @@ pub struct HoprdConfig {
     /// Optional override for the DNS resolution of the Blokli provider
     #[serde(default)]
     pub blokli_dns_override: Option<(IpAddr, Option<u16>)>,
+    /// Maximum time to wait for the chain connector to sync the on-chain graph at startup.
+    ///
+    /// Nodes with many open channels need a longer window. Defaults to 5 minutes.
+    #[serde(default = "default_connection_sync_timeout", with = "humantime_serde")]
+    #[default(default_connection_sync_timeout())]
+    pub connection_sync_timeout: Duration,
+    /// Percentage (1..=100) of the on-chain accounts and channels that must be synced before the
+    /// chain connector reports ready. Defaults to 100.
+    ///
+    /// Values below 100 can make the node purge the persisted tickets and outgoing ticket indices
+    /// of channels that were not yet seen, losing unredeemed tickets.
+    ///
+    /// A lower value only makes sense on Entry nodes (and possibly Exit nodes) that want a faster
+    /// startup. Relay nodes must keep 100.
+    #[validate(range(min = 1, max = 100))]
+    #[serde(default = "default_sync_tolerance")]
+    #[default(default_sync_tolerance())]
+    pub sync_tolerance: usize,
+    /// How many times the node tries to connect to Blokli and sync the on-chain graph at startup
+    /// before it exits, each within `connection_sync_timeout`. Attempts are separated by a delay
+    /// that starts at 10 seconds and doubles up to 1 minute. Defaults to 3.
+    #[validate(range(min = 1))]
+    #[serde(default = "default_connection_attempts")]
+    #[default(default_connection_attempts())]
+    pub connection_attempts: u32,
     /// Configuration of underlying node behavior in the form strategies
     ///
     /// Strategies represent automatically executable behavior performed by
@@ -842,6 +1161,21 @@ fn default_blokli_url() -> String {
     "http://localhost:8080".to_string()
 }
 
+/// Default percentage of the on-chain state that must be synced at startup.
+pub fn default_sync_tolerance() -> usize {
+    100
+}
+
+/// Default number of attempts to connect to Blokli and sync at startup.
+pub fn default_connection_attempts() -> u32 {
+    3
+}
+
+/// Default maximum time to wait for the chain connector to sync at startup.
+pub fn default_connection_sync_timeout() -> Duration {
+    Duration::from_mins(5)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -851,10 +1185,48 @@ mod tests {
 
     use anyhow::Context;
     use clap::{Args, Command, FromArgMatches, Parser};
-    use hopr_lib::api::types::primitive::prelude::Address;
+    use hopr_lib::{
+        api::{
+            graph::{
+                NetworkGraphUpdate, NetworkGraphWrite,
+                traits::{EdgeObservableWrite, EdgeWeightType},
+            },
+            types::{
+                crypto::prelude::{Keypair, OffchainKeypair},
+                primitive::prelude::Address,
+            },
+        },
+        exports::transport::path::{HoprGraphPathSelector, traits::PathSelector},
+    };
+    use hopr_network_graph::ChannelGraph;
+    use rstest::rstest;
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[rstest]
+    #[case(HostType::Domain("1.2.3.45".into()), HostType::IPv4("1.2.3.45".into()))]
+    #[case(HostType::Domain(" 34.12.9.101".into()), HostType::IPv4("34.12.9.101".into()))]
+    #[case(HostType::IPv4("example.com".into()), HostType::Domain("example.com".into()))]
+    #[case(HostType::IPv4("1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
+    #[case(HostType::Domain("example.com".into()), HostType::Domain("example.com".into()))]
+    #[case(HostType::Domain("".into()), HostType::Domain("".into()))]
+    #[case(HostType::Domain("::1".into()), HostType::IPv6("::1".into()))]
+    #[case(HostType::Domain("[2001:DB8::1]".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv4(" 2001:db8:0::1".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv6("2001:db8::1".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::Domain("[not-an-ip]".into()), HostType::Domain("[not-an-ip]".into()))]
+    #[case(HostType::IPv6("[2001:DB8::1]".into()), HostType::IPv6("2001:db8::1".into()))]
+    #[case(HostType::IPv4("::ffff:1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
+    #[case(HostType::Domain("::ffff:1.2.3.4".into()), HostType::IPv4("1.2.3.4".into()))]
+    fn host_type_is_resolved_from_content(#[case] given: HostType, #[case] expected: HostType) {
+        let host = normalize_host_type(HostConfig {
+            address: given,
+            port: 9091,
+        });
+        assert_eq!(host.address, expected);
+        assert_eq!(host.port, 9091);
+    }
 
     pub fn example_cfg() -> anyhow::Result<HoprdConfig> {
         let safe_module = hopr_lib::config::SafeModule {
@@ -921,9 +1293,11 @@ mod tests {
         exit.quota_range_max = 222_000;
         exit.max_ssa_delivery_time = Duration::from_secs(11);
         exit.max_deposit_wait = Duration::from_secs(13);
+        exit.resume_window = Duration::from_secs(17);
         exit.max_live_cycle_bytes = 17_000_000;
         exit.max_recovery_time = Duration::from_secs(1900);
         exit.max_served_without_progress = 19;
+        exit.max_predeposit_packets = 23;
         exit.ssas_per_request = 3;
         exit.allow_dynamic_ssa_batches = !exit.allow_dynamic_ssa_batches;
         exit.drain_after_close = !exit.drain_after_close;
@@ -952,6 +1326,7 @@ mod tests {
             exit.quota_range_min..=exit.quota_range_max
         );
         assert_eq!(incoming.max_live_cycle_bytes, exit.max_live_cycle_bytes);
+        assert_eq!(incoming.resume_window, exit.resume_window);
 
         assert_eq!(
             supervision.max_ssa_delivery_time,
@@ -968,11 +1343,181 @@ mod tests {
             supervision.max_served_without_progress,
             exit.max_served_without_progress
         );
+        assert_eq!(
+            supervision.max_predeposit_packets,
+            exit.max_predeposit_packets
+        );
 
         assert_eq!(supervision.fill.enabled, exit.fill_enabled);
         assert_eq!(supervision.fill.max_rate, exit.fill_max_rate);
         assert_eq!(supervision.fill.finish_fraction, exit.fill_finish_fraction);
         assert_eq!(supervision.fill.drain_after_close, exit.drain_after_close);
+    }
+
+    /// The PIX resume window defaults to upstream's, parses as humantime, and is passed through
+    /// unchanged, however large: upstream caps it against the session idle timeout at runtime.
+    #[test]
+    fn the_pix_resume_window_is_exposed_and_passed_through() -> anyhow::Result<()> {
+        let default = UserIncomingSessionPixConfig::default();
+        assert_eq!(
+            default.resume_window,
+            IncomingSessionPixConfig::default().resume_window
+        );
+
+        let parsed: UserIncomingSessionPixConfig = serde_saphyr::from_str("resume_window: 2m\n")?;
+        assert_eq!(parsed.resume_window, Duration::from_secs(120));
+
+        for window in [
+            Duration::ZERO,
+            Duration::from_secs(10),
+            Duration::from_secs(86_400),
+        ] {
+            let mut cfg = UserHoprLibConfig::default();
+            cfg.network.incoming_session_pix.resume_window = window;
+            cfg.network.session_idle_timeout = Duration::from_secs(60);
+            let lib = HoprLibConfig::from(cfg);
+            assert_eq!(
+                lib.protocol.incoming_session_pix_config.resume_window,
+                window
+            );
+        }
+        Ok(())
+    }
+
+    /// The free predeposit budget defaults to upstream's, and zero — strict prepay — parses rather
+    /// than being refused, because upstream supports it on purpose.
+    #[test]
+    fn the_pix_predeposit_budget_defaults_to_upstream_and_accepts_strict_prepay()
+    -> anyhow::Result<()> {
+        let parsed: UserIncomingSessionPixConfig = serde_saphyr::from_str("enforce_pix: true\n")?;
+        assert_eq!(
+            parsed.max_predeposit_packets,
+            SupervisorConfig::default().max_predeposit_packets
+        );
+
+        let parsed: UserIncomingSessionPixConfig =
+            serde_saphyr::from_str("max_predeposit_packets: 0\n")?;
+        assert_eq!(parsed.max_predeposit_packets, 0);
+        Ok(())
+    }
+
+    /// CT nodes must be able to trade locality for reachability. The fixture contains 60 healthy
+    /// 20-ms relayers and one equally healthy 2-s relayer. It is intentionally implausible: the
+    /// exaggerated RTT makes it clear that the remote route survived due to configuration rather
+    /// than a chance ordering of similar routes.
+    #[test]
+    fn ct_remote_path_policy_reaches_the_transport_planner() -> anyhow::Result<()> {
+        let network: UserHoprNetworkConfig = serde_saphyr::from_str(
+            r#"
+path_planner:
+  # A deliberately generous half-life: a New-Zealand-scale RTT should remain useful to CT.
+  latency_halflife: "10s"
+  # Keep the remote candidate after the selector has enumerated 60 nearby alternatives.
+  max_cached_paths: 128
+  # Do not re-prune the retained set back to only the fastest relayers.
+  min_paths_anonymity_floor: 0
+  return_path_exploration: 0.25
+"#,
+        )?;
+
+        let lib = HoprLibConfig::from(UserHoprLibConfig {
+            network,
+            ..Default::default()
+        });
+        let planner = lib.protocol.path_planner;
+
+        assert_eq!(planner.latency_halflife, Duration::from_secs(10));
+        assert_eq!(planner.max_cached_paths, 128);
+        assert_eq!(planner.min_paths_anonymity_floor, 0);
+        assert_eq!(planner.return_path_exploration, 0.25);
+        assert!(lib.validate().is_ok(), "the tuned CT policy must be valid");
+
+        let me = offchain_key(1);
+        let destination = offchain_key(2);
+        let remote = offchain_key(3);
+        let graph = ChannelGraph::new(me);
+        graph.set_ticket_face_value(hopr_lib::api::graph::traits::Balance::from(1u64));
+        graph.add_node(destination);
+
+        // 60 nearby relayers exceed both the default candidate cap (50) and the default
+        // consistency floor (8). The final relayer models the remote region.
+        for index in 3..=63 {
+            let relay = offchain_key(index);
+            graph.add_node(relay);
+            let latency = if relay == remote { 2_000 } else { 20 };
+            add_healthy_edge(&graph, &me, &relay, latency);
+            add_healthy_edge(&graph, &relay, &destination, latency);
+        }
+
+        let defaults = PathPlannerConfig::default();
+        let default_selector = HoprGraphPathSelector::new(
+            me,
+            graph.clone(),
+            defaults.max_cached_paths,
+            defaults.edge_penalty,
+            defaults.min_ack_rate,
+            defaults.min_paths_anonymity_floor,
+        );
+        let default_paths = default_selector.select_path(me, destination, 1)?;
+        assert!(
+            !default_paths
+                .iter()
+                .any(|path| path.path.first() == Some(&remote)),
+            "the deliberately remote relayer must demonstrate the default latency-only exclusion"
+        );
+
+        let tuned_selector = HoprGraphPathSelector::new(
+            me,
+            graph,
+            planner.max_cached_paths,
+            planner.edge_penalty,
+            planner.min_ack_rate,
+            planner.min_paths_anonymity_floor,
+        );
+        let tuned_paths = tuned_selector.select_path(me, destination, 1)?;
+        assert!(
+            tuned_paths
+                .iter()
+                .any(|path| path.path.first() == Some(&remote)),
+            "the CT policy must retain a healthy remote relayer among its candidates"
+        );
+
+        Ok(())
+    }
+
+    fn offchain_key(byte: u8) -> hopr_lib::api::OffchainPublicKey {
+        *OffchainKeypair::from_secret(&[byte; 32])
+            .expect("a non-zero test scalar is a valid offchain key")
+            .public()
+    }
+
+    fn add_healthy_edge(
+        graph: &ChannelGraph,
+        source: &hopr_lib::api::OffchainPublicKey,
+        destination: &hopr_lib::api::OffchainPublicKey,
+        latency_ms: u64,
+    ) {
+        graph.upsert_edge(source, destination, |observation| {
+            observation.record(EdgeWeightType::Connected(true));
+            observation.record(EdgeWeightType::Immediate(Ok(Duration::from_millis(
+                latency_ms,
+            ))));
+            observation.record(EdgeWeightType::Intermediate(Ok(Duration::from_millis(
+                latency_ms,
+            ))));
+            observation.record(EdgeWeightType::Balance(Some(
+                hopr_lib::api::graph::traits::Balance::from(1_000u64),
+            )));
+        });
+        graph
+            .add_edge(source, destination)
+            .expect("test edge must be added");
+    }
+
+    #[test]
+    fn absent_path_planner_settings_keep_transport_defaults() {
+        let lib = HoprLibConfig::from(UserHoprLibConfig::default());
+        assert_eq!(lib.protocol.path_planner, PathPlannerConfig::default());
     }
 
     /// The other half of the literal: the fields hoprd pins on purpose stay pinned.
@@ -996,10 +1541,6 @@ mod tests {
         assert_eq!(
             supervision.min_share_order_sample,
             defaults.min_share_order_sample
-        );
-        assert_eq!(
-            supervision.max_predeposit_packets,
-            defaults.max_predeposit_packets
         );
         assert_eq!(
             supervision.tombstone_retention_window,
@@ -1057,6 +1598,134 @@ min_incoming_ticket_price: "0.06 wxHOPR"
             network.min_incoming_ticket_price
         );
         Ok(())
+    }
+
+    #[rstest]
+    #[case(
+        "api:\n  host:\n    address:\n      IPv6: \"::1\"\n    port: 3001\n",
+        "[::1]:3001"
+    )]
+    #[case(
+        "api:\n  host:\n    address: !IPv6 \"2001:db8::1\"\n    port: 3001\n",
+        "[2001:db8::1]:3001"
+    )]
+    fn ipv6_api_host_should_parse_from_yaml_into_a_bindable_address(
+        #[case] api_section: &str,
+        #[case] listen_address: &str,
+    ) -> anyhow::Result<()> {
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str(&format!("blokli_url: http://localhost:8080\n{api_section}"))?;
+
+        assert_eq!(cfg.api.host.to_string(), listen_address);
+        listen_address.parse::<std::net::SocketAddr>()?;
+        cfg.api.validate()?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn ipv6_p2p_host_should_parse_from_yaml_and_reach_the_library_config() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nhopr:\n  host:\n    address:\n      IPv6: 2001:db8::1\n    port: 9091\n",
+        )?;
+
+        let lib_cfg = HoprLibConfig::from(cfg.hopr);
+        assert_eq!(
+            lib_cfg.host,
+            HostConfig {
+                address: HostType::IPv6("2001:db8::1".into()),
+                port: 9091,
+            }
+        );
+        assert!(lib_cfg.host.validate().is_ok());
+
+        Ok(())
+    }
+
+    #[test]
+    fn connection_sync_timeout_should_default_to_five_minutes_when_omitted() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+
+        assert_eq!(cfg.connection_sync_timeout, Duration::from_secs(300));
+        assert_eq!(
+            HoprdConfig::default().connection_sync_timeout,
+            Duration::from_secs(300)
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn connection_sync_timeout_should_be_read_from_config_when_present() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nconnection_sync_timeout: 10m\n",
+        )?;
+
+        assert_eq!(cfg.connection_sync_timeout, Duration::from_secs(600));
+
+        Ok(())
+    }
+
+    #[test]
+    fn sync_tolerance_should_default_to_100_when_omitted() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+
+        assert_eq!(cfg.sync_tolerance, 100);
+        assert_eq!(HoprdConfig::default().sync_tolerance, 100);
+
+        Ok(())
+    }
+
+    #[test]
+    fn sync_tolerance_should_be_read_from_config_when_present() -> anyhow::Result<()> {
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str("blokli_url: http://localhost:8080\nsync_tolerance: 90\n")?;
+
+        assert_eq!(cfg.sync_tolerance, 90);
+
+        Ok(())
+    }
+
+    #[test]
+    fn connection_attempts_should_default_to_3_and_be_read_from_config() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+        assert_eq!(cfg.connection_attempts, 3);
+
+        let cfg: HoprdConfig =
+            serde_saphyr::from_str("blokli_url: http://localhost:8080\nconnection_attempts: 5\n")?;
+        assert_eq!(cfg.connection_attempts, 5);
+
+        let cfg = HoprdConfig {
+            connection_attempts: 0,
+            ..Default::default()
+        };
+        assert!(
+            cfg.validate()
+                .is_err_and(|e| e.field_errors().contains_key("connection_attempts"))
+        );
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(0, false)]
+    #[case(1, true)]
+    #[case(100, true)]
+    #[case(101, false)]
+    fn sync_tolerance_should_be_validated_within_1_to_100(
+        #[case] value: usize,
+        #[case] valid: bool,
+    ) {
+        let cfg = HoprdConfig {
+            sync_tolerance: value,
+            ..Default::default()
+        };
+
+        let errors = cfg
+            .validate()
+            .err()
+            .map(|e| e.field_errors().contains_key("sync_tolerance"));
+        assert_eq!(errors.unwrap_or(false), !valid);
     }
 
     #[test]
@@ -1169,6 +1838,126 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         .context("nfpm sample config must deserialize")?;
         cfg.validate().context("nfpm sample config must validate")?;
         Ok(())
+    }
+
+    fn hopr_cfg_with_loopback_window(window: Duration) -> UserHoprLibConfig {
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.loopback_window = window;
+        cfg
+    }
+
+    #[test]
+    fn default_hopr_config_should_validate_and_leave_the_probe_interval_unset() {
+        let cfg = UserHoprLibConfig::default();
+        assert_eq!(cfg.network.probe_interval, None);
+        assert!(cfg.validate().is_ok());
+    }
+
+    /// A node upgraded with a config written for an earlier version must keep starting: the
+    /// deprecated `probe_interval` is accepted with any value, including ones earlier versions
+    /// rejected, and does not reach the probing configuration.
+    #[rstest]
+    #[case::earlier_default("60s")]
+    #[case::localcluster("3s")]
+    #[case::below_the_probe_timeout("500ms")]
+    #[case::not_fitting_twice_in_the_window("61s")]
+    fn a_config_with_the_deprecated_probe_interval_should_still_load_and_validate(
+        #[case] interval: &str,
+    ) -> anyhow::Result<()> {
+        let network: UserHoprNetworkConfig = serde_saphyr::from_str(&format!(
+            "probe_interval: \"{interval}\"\nprobe_recheck_threshold: \"120s\"\n"
+        ))?;
+        assert!(network.probe_interval.is_some());
+
+        let cfg = UserHoprLibConfig {
+            network,
+            ..Default::default()
+        };
+        cfg.validate()
+            .context("a legacy probe_interval must not fail validation")?;
+        assert_eq!(
+            HoprLibConfig::from(cfg).protocol.probe.interval,
+            ProbeConfig::default().interval
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn probing_settings_should_reach_the_lib_config_with_pinned_defaults() -> anyhow::Result<()> {
+        // Pinned in hoprd, not read from upstream: these three set the node's probe ticket spend.
+        let defaults = HoprLibConfig::from(UserHoprLibConfig::default());
+        assert_eq!(defaults.protocol.probe.pace, Duration::from_millis(500));
+        assert_eq!(defaults.protocol.output_priority.probe_share, 0.1);
+        assert_eq!(UserHoprNetworkConfig::default().probe_dial, 1.0);
+
+        let network: UserHoprNetworkConfig =
+            serde_saphyr::from_str("probe_pace: \"250ms\"\nprobe_dial: 0.25\nprobe_share: 0.4\n")?;
+        assert_eq!(network.probe_dial, 0.25);
+        let lib = HoprLibConfig::from(UserHoprLibConfig {
+            network,
+            ..Default::default()
+        });
+        assert_eq!(lib.protocol.probe.pace, Duration::from_millis(250));
+        assert_eq!(lib.protocol.output_priority.probe_share, 0.4);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::zero(0.0, true)]
+    #[case::half(0.5, true)]
+    #[case::above_half(0.51, false)]
+    #[case::negative(-0.1, false)]
+    #[case::nan(f64::NAN, false)]
+    fn probe_share_should_accept_only_values_up_to_half(#[case] share: f64, #[case] valid: bool) {
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.probe_share = share;
+        assert_eq!(cfg.validate().is_ok(), valid, "probe_share {share}");
+    }
+
+    #[rstest]
+    #[case::off(0.0, true)]
+    #[case::low(0.1, true)]
+    #[case::ultra(3.0, true)]
+    #[case::negative(-1.0, false)]
+    #[case::nan(f64::NAN, false)]
+    #[case::infinite(f64::INFINITY, false)]
+    fn probe_dial_should_accept_only_finite_values_from_zero(
+        #[case] dial: f64,
+        #[case] valid: bool,
+    ) {
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.probe_dial = dial;
+        match cfg.validate() {
+            Ok(()) => assert!(valid, "{dial} must be rejected"),
+            Err(errors) => {
+                assert!(!valid, "{dial} must be accepted, got {errors}");
+                assert!(errors.field_errors().contains_key("probe_dial"));
+            }
+        }
+    }
+
+    #[rstest]
+    #[case::window_below_minimum(Duration::from_secs(5))]
+    #[case::window_above_maximum(Duration::from_secs(3601))]
+    fn hopr_config_should_reject_a_loopback_window_outside_the_range(
+        #[case] window: Duration,
+    ) -> anyhow::Result<()> {
+        let errors = hopr_cfg_with_loopback_window(window)
+            .validate()
+            .expect_err("a window outside the range must be rejected");
+        anyhow::ensure!(
+            errors.field_errors().contains_key("loopback_window"),
+            "expected a loopback_window error, got {errors}"
+        );
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::default_window(Duration::from_secs(120))]
+    #[case::longer_window(Duration::from_secs(300))]
+    #[case::short_window(Duration::from_secs(30))]
+    fn hopr_config_should_validate_a_loopback_window_in_the_range(#[case] window: Duration) {
+        assert!(hopr_cfg_with_loopback_window(window).validate().is_ok());
     }
 
     #[test]
@@ -1333,16 +2122,27 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         Ok(())
     }
 
+    /// Pulls the uniform engine's `delay_range` out of a `MixerConfig`; panics on `Poisson`, since
+    /// hoprd only ever builds the uniform engine (see `build_mixer_cfg_from_env`).
+    fn uniform_delay_range(cfg: &hopr_lib::config::MixerConfig) -> Duration {
+        match cfg.mixer_type {
+            MixerType::Uniform(uniform) => uniform.delay_range,
+            #[allow(unreachable_patterns)]
+            _ => panic!("hoprd's mixer config must select the Uniform engine"),
+        }
+    }
+
     #[test]
     fn explicit_mixer_section_round_trips() -> anyhow::Result<()> {
         use std::time::Duration;
 
         let mut cfg = example_cfg()?;
         cfg.hopr.network.mixer = hopr_lib::config::MixerConfig {
-            min_delay: Duration::from_millis(0),
-            delay_range: Duration::from_millis(15),
             capacity: 5_000,
-            ..Default::default()
+            mixer_type: MixerType::Uniform(UniformConfig {
+                min_delay: Duration::from_millis(0),
+                delay_range: Duration::from_millis(15),
+            }),
         };
         let yaml = serde_saphyr::to_string(&cfg)?;
         let from_yaml: HoprdConfig = serde_saphyr::from_str(&yaml)?;
@@ -1350,10 +2150,67 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         assert!(!yaml.contains("metric_delay_window"));
         let lib_cfg: HoprLibConfig = cfg.hopr.into();
         assert_eq!(
-            lib_cfg.protocol.mixer.delay_range,
+            uniform_delay_range(&lib_cfg.protocol.mixer),
             Duration::from_millis(15)
         );
 
+        Ok(())
+    }
+
+    /// A config.yaml saved before #8569's `MixerConfig` refactor has `min_delay`/`delay_range`
+    /// flat on the mixer section. It must still load, mapped onto the uniform engine.
+    #[test]
+    fn legacy_flat_mixer_section_still_loads() -> anyhow::Result<()> {
+        let yaml = r#"
+            mixer:
+              min_delay: 5ms
+              delay_range: 15ms
+              capacity: 5000
+        "#;
+        let cfg: UserHoprNetworkConfig = serde_saphyr::from_str(yaml)?;
+
+        assert_eq!(cfg.mixer.capacity, 5_000);
+        assert_eq!(
+            cfg.mixer.mixer_type,
+            MixerType::Uniform(UniformConfig {
+                min_delay: Duration::from_millis(5),
+                delay_range: Duration::from_millis(15),
+            })
+        );
+
+        Ok(())
+    }
+
+    /// Upstream defaults an absent `mixer_type` to Poisson; hoprd must keep the uniform engine.
+    #[test]
+    fn mixer_section_without_mixer_type_selects_uniform() -> anyhow::Result<()> {
+        let cfg: UserHoprNetworkConfig = serde_saphyr::from_str("mixer:\n  capacity: 5000\n")?;
+
+        assert_eq!(cfg.mixer.capacity, 5_000);
+        assert_eq!(
+            cfg.mixer.mixer_type,
+            MixerType::Uniform(UniformConfig::default())
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_surb_resolution_wait_should_be_tightened_for_hoprd() -> anyhow::Result<()> {
+        use std::time::Duration;
+
+        // hoprd knows something the library cannot: its sessions time frames out at 3 s, past which
+        // a held return packet is discarded by the receiver anyway. The library default errs long
+        // for want of that knowledge, so leaving it unset would stall every other packet this node
+        // originates behind one that can no longer be delivered.
+        let cfg = example_cfg()?;
+        let lib_cfg: HoprLibConfig = cfg.hopr.into();
+
+        assert_eq!(
+            lib_cfg.protocol.packet.pipeline.surb_resolution_wait,
+            Some(Duration::from_secs(1)),
+            "hoprd must override the library default rather than inherit it"
+        );
         Ok(())
     }
 
@@ -1363,18 +2220,24 @@ min_incoming_ticket_price: "0.06 wxHOPR"
 
         // Baseline: no env vars → compiled-in defaults.
         let base = build_mixer_cfg_from_env();
-        assert_eq!(base.delay_range, MixerConfig::default().delay_range);
+        assert_eq!(
+            uniform_delay_range(&base),
+            UniformConfig::default().delay_range
+        );
 
         // With env var set → value is picked up.
         unsafe { std::env::set_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS", "42") };
         let with_env = build_mixer_cfg_from_env();
         unsafe { std::env::remove_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS") };
-        assert_eq!(with_env.delay_range, Duration::from_millis(42));
+        assert_eq!(uniform_delay_range(&with_env), Duration::from_millis(42));
 
         // SmartDefault path (hopr.network absent from YAML) also reads env vars.
         unsafe { std::env::set_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS", "7") };
         let default_net = UserHoprNetworkConfig::default();
         unsafe { std::env::remove_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS") };
-        assert_eq!(default_net.mixer.delay_range, Duration::from_millis(7));
+        assert_eq!(
+            uniform_delay_range(&default_net.mixer),
+            Duration::from_millis(7)
+        );
     }
 }
