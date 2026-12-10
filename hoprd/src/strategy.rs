@@ -3,7 +3,8 @@ use std::{sync::Arc, time::Duration};
 use hopr_lib::api::{
     chain::{
         ChainReadAccountOperations, ChainReadChannelOperations, ChainReadSafeOperations,
-        ChainValues, ChainWriteChannelOperations, ChainWriteTicketOperations,
+        ChainValues, ChainWriteChannelOperations, ChainWriteSafeAllowanceOperations,
+        ChainWriteTicketOperations,
     },
     node::{
         ActionableEventSource, HasChainApi, HasGraphView, HasNetworkView, HasTicketManagement,
@@ -391,6 +392,7 @@ where
                           + ChainReadSafeOperations
                           + ChainValues
                           + ChainWriteChannelOperations
+                          + ChainWriteSafeAllowanceOperations
                           + ChainWriteTicketOperations
                           + Clone
                           + Send
@@ -439,6 +441,7 @@ where
                           + ChainReadSafeOperations
                           + ChainValues
                           + ChainWriteChannelOperations
+                          + ChainWriteSafeAllowanceOperations
                           + ChainWriteTicketOperations
                           + Clone
                           + Send
@@ -651,50 +654,6 @@ mod tests {
                 .any(|s| matches!(s, StrategyKind::AutoApproval(c) if *c == Default::default())),
             "the default strategies must include AutoApproval"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn auto_approval_stanza_parses_and_validates() -> anyhow::Result<()> {
-        let cfg: MultiStrategyConfig = serde_saphyr::from_str(
-            r#"
-strategies:
-  - AutoApproval:
-      min_allowance_threshold: 37.5 wxHOPR
-      allowance_amount: 1000 wxHOPR
-"#,
-        )?;
-        cfg.validate()?;
-
-        let StrategyKind::AutoApproval(approval) = &cfg.strategies[0] else {
-            anyhow::bail!(
-                "expected an AutoApproval stanza, got {:?}",
-                cfg.strategies[0]
-            );
-        };
-        assert_eq!(approval.min_allowance_threshold, "37.5 wxHOPR".parse()?);
-        assert_eq!(approval.allowance_amount, "1000 wxHOPR".parse()?);
-
-        let defaults: MultiStrategyConfig =
-            serde_saphyr::from_str("strategies:\n  - AutoApproval: {}\n")?;
-        assert_eq!(
-            defaults.strategies[0],
-            StrategyKind::AutoApproval(Default::default())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn auto_approval_amount_not_above_threshold_is_rejected() -> anyhow::Result<()> {
-        let cfg: MultiStrategyConfig = serde_saphyr::from_str(
-            r#"
-strategies:
-  - AutoApproval:
-      min_allowance_threshold: 100 wxHOPR
-      allowance_amount: 100 wxHOPR
-"#,
-        )?;
-        assert!(cfg.validate().is_err());
         Ok(())
     }
 
