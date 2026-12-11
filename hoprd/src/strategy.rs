@@ -3,7 +3,8 @@ use std::{sync::Arc, time::Duration};
 use hopr_lib::api::{
     chain::{
         ChainReadAccountOperations, ChainReadChannelOperations, ChainReadSafeOperations,
-        ChainValues, ChainWriteChannelOperations, ChainWriteTicketOperations,
+        ChainValues, ChainWriteChannelOperations, ChainWriteSafeAllowanceOperations,
+        ChainWriteTicketOperations,
     },
     node::{
         ActionableEventSource, HasChainApi, HasGraphView, HasNetworkView, HasTicketManagement,
@@ -202,6 +203,10 @@ pub enum StrategyKind {
     AutoRedeeming(hopr_strategy::auto_redeeming::AutoRedeemingStrategyConfig),
     #[cfg(feature = "runtime-tokio")]
     AutoFunding(hopr_strategy::auto_funding::AutoFundingStrategyConfig),
+    /// Keeps the wxHOPR allowance that the node's Safe grants to the Channels contract above a
+    /// threshold, so channel opening and funding do not revert.
+    #[cfg(feature = "runtime-tokio")]
+    AutoApproval(hopr_strategy::auto_approval::AutoApprovalStrategyConfig),
     #[cfg(feature = "runtime-tokio")]
     ClosureFinalizer(hopr_strategy::channel_finalizer::ClosureFinalizerStrategyConfig),
     #[cfg(feature = "runtime-tokio")]
@@ -231,6 +236,8 @@ impl validator::Validate for StrategyKind {
             Self::AutoRedeeming(cfg) => cfg.validate(),
             #[cfg(feature = "runtime-tokio")]
             Self::AutoFunding(cfg) => cfg.validate(),
+            #[cfg(feature = "runtime-tokio")]
+            Self::AutoApproval(cfg) => cfg.validate(),
             #[cfg(feature = "runtime-tokio")]
             Self::ClosureFinalizer(cfg) => cfg.validate(),
             #[cfg(feature = "runtime-tokio")]
@@ -294,6 +301,9 @@ pub struct MultiStrategyConfig {
 /// ## Strategies included
 /// - `AutoRedeeming` *(requires `runtime-tokio` feature)*: redeems single tickets on channel close if worth at least 1
 ///   wxHOPR.
+/// - `AutoApproval` *(requires `runtime-tokio` feature)*: sets the wxHOPR allowance of the node's Safe for the
+///   Channels contract back to 1000 wxHOPR when it drops below 100 wxHOPR, so channel opening and funding
+///   do not revert.
 /// - `ChannelLifecycle` *(requires `runtime-tokio` feature)*: unified strategy that automatically opens, funds,
 ///   tops up, closes, and finalizes outgoing payment channels based on peer connectivity and quality.
 ///
@@ -302,6 +312,7 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
     #[cfg(feature = "runtime-tokio")]
     {
         use hopr_strategy::{
+            auto_approval::AutoApprovalStrategyConfig,
             auto_redeeming::AutoRedeemingStrategyConfig,
             channel_lifecycle::{
                 CapacitySizingMode, ChannelLifecycleConfig, ConcurrencyConfig, FinalizerConfig,
@@ -316,6 +327,7 @@ pub fn hopr_default_strategies() -> MultiStrategyConfig {
                     redeem_on_winning: true,
                     ..Default::default()
                 }),
+                StrategyKind::AutoApproval(AutoApprovalStrategyConfig::default()),
                 StrategyKind::ChannelLifecycle(Box::new(ChannelLifecycleConfig {
                     population: PopulationConfig {
                         min_open_channels: 20,
@@ -380,6 +392,7 @@ where
                           + ChainReadSafeOperations
                           + ChainValues
                           + ChainWriteChannelOperations
+                          + ChainWriteSafeAllowanceOperations
                           + ChainWriteTicketOperations
                           + Clone
                           + Send
@@ -428,6 +441,7 @@ where
                           + ChainReadSafeOperations
                           + ChainValues
                           + ChainWriteChannelOperations
+                          + ChainWriteSafeAllowanceOperations
                           + ChainWriteTicketOperations
                           + Clone
                           + Send
@@ -466,6 +480,14 @@ where
             )]
             StrategyKind::AutoFunding(sub_cfg) => strategies.push(
                 hopr_strategy::auto_funding::AutoFundingStrategy::new(
+                    *sub_cfg,
+                    cfg.execution_interval,
+                )
+                .build(Arc::clone(&node))?,
+            ),
+            #[cfg(feature = "runtime-tokio")]
+            StrategyKind::AutoApproval(sub_cfg) => strategies.push(
+                hopr_strategy::auto_approval::AutoApprovalStrategy::new(
                     *sub_cfg,
                     cfg.execution_interval,
                 )
@@ -619,6 +641,19 @@ mod tests {
         // instead of a clean 7.5; the two stakes above are still exact 9× and 6× multiples of it.
         assert_eq!(jura.face_value, wei(7_500_000_000_200_666_148));
 
+        Ok(())
+    }
+
+    #[test]
+    fn default_strategies_keep_the_safe_allowance_topped_up() -> anyhow::Result<()> {
+        let cfg = hopr_default_strategies();
+        cfg.validate()?;
+        assert!(
+            cfg.strategies
+                .iter()
+                .any(|s| matches!(s, StrategyKind::AutoApproval(c) if *c == Default::default())),
+            "the default strategies must include AutoApproval"
+        );
         Ok(())
     }
 

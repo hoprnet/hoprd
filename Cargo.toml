@@ -19,12 +19,12 @@ hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "0e0d5bcd3a00b55e
 hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "0e0d5bcd3a00b55e56cebd02bd04a28f5eadb0ce", default-features = false }
 
 # crates.io HOPR deps
-hopr-api = { version = "=6.2.0" }
-hopr-chain-connector = "0.37.0"
+hopr-api = { version = "=6.3.0" }
+hopr-chain-connector = "0.37.1"
 hopr-ct-full-network = { version = "0.12.0", default-features = false }
 hopr-network-graph = { version = "0.13.0", default-features = false }
 hopr-session-server-forwarder = { version = "0.8.0", default-features = false }
-hopr-strategy = { version = "11.0.0", default-features = false }
+hopr-strategy = { version = "12.1.0", default-features = false }
 hopr-ticket-manager = { version = "0.11.1", default-features = false, features = [
   "redb",
   "cli",
