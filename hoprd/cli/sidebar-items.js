@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_API_HOST","DEFAULT_API_PORT","MINIMAL_API_TOKEN_LENGTH","SESSION_LISTEN_HOST_AUTO"],"fn":["api_host_config","detect_local_ip","parse_api_token","parse_blokli_dns_override","parse_host","parse_session_listen_host","pick_local_ip","resolve_session_listen_host"],"struct":["CliArgs"]};
