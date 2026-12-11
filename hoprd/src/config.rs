@@ -956,6 +956,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         // `commitment_recommit_interval` is sized upstream for the deployed profile.
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
+                        max_recovery_silence: supervision_defaults.max_recovery_silence,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
@@ -1534,6 +1535,10 @@ path_planner:
 
         assert_eq!(supervision.max_failed_cycles, defaults.max_failed_cycles);
         assert_eq!(supervision.max_recovery_idle, defaults.max_recovery_idle);
+        assert_eq!(
+            supervision.max_recovery_silence,
+            defaults.max_recovery_silence
+        );
         assert_eq!(
             supervision.max_off_front_share_fraction,
             defaults.max_off_front_share_fraction
