@@ -715,7 +715,7 @@ at least the size of 2 Session packet payloads.*/
         )]
         pub response_buffer: ::std::option::Option<::std::string::String>,
     }
-    ///Flow-control profile for node-initiated sessions. See the `api.session_flow_control` config option.
+    ///Flow-control profile for reliable node-initiated sessions. See `api.session_flow_control`.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
