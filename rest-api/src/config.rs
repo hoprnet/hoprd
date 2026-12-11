@@ -48,18 +48,20 @@ pub struct Api {
     /// Enables the deprecated explicit-path session creation endpoint.
     #[serde(default)]
     pub enable_explicit_path_sessions: bool,
-    /// Flow-control (AIMD send-window) profile applied to sessions this node *initiates*
-    /// as a client via the session API (`off` | `clean` | `robust`).
+    /// Flow-control (AIMD send-window) profile applied to reliable sessions this node initiates
+    /// as a client through the session API (`off` | `clean` | `robust`).
     ///
-    /// Flow control is an entry/sending-side mechanism: relays and exit nodes never run
-    /// it, so this setting has no effect on nodes used purely for relaying/exiting.
-    /// Default is `robust` — the tail-tolerance profile validated for throttled /
-    /// high-latency (multi-hop) paths.
+    /// Applies only to sessions whose capabilities include retransmission (TCP sessions by
+    /// default). Stateless sessions, such as default UDP sessions, stay unpaced.
+    ///
+    /// Flow control runs on the entry (sending) side: relays and exit nodes never run it, so this
+    /// setting has no effect on nodes used only for relaying or exiting. Default is `robust`, the
+    /// tail-tolerance profile for throttled or high-latency multi-hop paths.
     #[serde(default)]
     pub session_flow_control: SessionFlowControl,
 }
 
-/// Flow-control profile for node-initiated sessions. See the `api.session_flow_control` config option.
+/// Flow-control profile for reliable node-initiated sessions. See `api.session_flow_control`.
 #[derive(
     Debug,
     Clone,
@@ -73,17 +75,21 @@ pub struct Api {
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SessionFlowControl {
-    /// Flow control disabled — sends are hand-paced by the caller.
+    /// Flow control disabled. Sends are paced by the caller.
     Off,
     /// The verified clean profile (`FlowControlConfig::default`).
     Clean,
-    /// The tail-tolerance bundle (persist probe + raised frame-retransmission budget) for
-    /// throttled / high-latency multi-hop paths (`FlowControlConfig::robust`).
+    /// The tail-tolerance bundle (persist probe, raised frame-retransmission budget, and a 2 s
+    /// frame-age bound) for throttled or high-latency multi-hop paths
+    /// (`FlowControlConfig::robust`).
     #[default]
     Robust,
 }
 
 impl SessionFlowControl {
+    /// Default frame-age bound paired with the `robust` profile on reliable sessions.
+    pub const ROBUST_MAX_FRAME_AGE: std::time::Duration = std::time::Duration::from_secs(2);
+
     /// Maps the profile to the protocol-level flow-control configuration.
     pub fn to_config(self) -> Option<hopr_lib::exports::transport::FlowControlConfig> {
         use hopr_lib::exports::transport::FlowControlConfig;
@@ -91,6 +97,17 @@ impl SessionFlowControl {
             SessionFlowControl::Off => None,
             SessionFlowControl::Clean => Some(FlowControlConfig::default()),
             SessionFlowControl::Robust => Some(FlowControlConfig::robust()),
+        }
+    }
+
+    /// Maps the profile to the frame-age staleness bound paired with it on reliable sessions.
+    ///
+    /// Returns `Some(2s)` for [`Self::Robust`] so the raised retransmission budget does not hold
+    /// stale frames across transport stalls, and `None` for [`Self::Off`] and [`Self::Clean`].
+    pub fn max_frame_age(self) -> Option<std::time::Duration> {
+        match self {
+            SessionFlowControl::Robust => Some(Self::ROBUST_MAX_FRAME_AGE),
+            SessionFlowControl::Off | SessionFlowControl::Clean => None,
         }
     }
 }
@@ -150,29 +167,31 @@ mod tests {
         );
     }
 
-    /// The bound comes from `FlowControlConfig::robust` upstream; this pins the value hoprd
-    /// actually ships with, so a change there does not silently alter node behaviour.
+    /// Pins the 2 s frame-age staleness bound paired with the `robust` profile so a change does
+    /// not silently alter node behavior.
     #[test]
-    fn robust_profile_should_bound_frame_age_at_two_seconds() -> anyhow::Result<()> {
-        let config = SessionFlowControl::Robust
-            .to_config()
-            .context("robust profile should carry a flow-control config")?;
-        assert_eq!(config.max_frame_age, Some(Duration::from_secs(2)));
-        Ok(())
+    fn robust_profile_should_bound_frame_age_at_two_seconds() {
+        assert_eq!(
+            SessionFlowControl::Robust.max_frame_age(),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(SessionFlowControl::Clean.max_frame_age(), None);
+        assert_eq!(SessionFlowControl::Off.max_frame_age(), None);
     }
 
     /// The production default path: `api.session_flow_control` is `#[serde(default)]`, so a node
-    /// that never states it uses this profile, and it is what
-    /// `SessionClientRequest::into_protocol_session_config` receives as its fallback. Asserting
-    /// on `Robust` in isolation would not catch the default being changed out from under it.
+    /// that omits it uses `Robust` with both its flow-control config and 2 s frame-age bound.
     #[test]
-    fn node_default_profile_should_be_robust_and_carry_its_bound() -> anyhow::Result<()> {
-        assert_eq!(SessionFlowControl::Robust, SessionFlowControl::default());
-
-        let config = SessionFlowControl::default()
-            .to_config()
-            .context("the node default must carry a flow-control config")?;
-        assert_eq!(config.max_frame_age, Some(Duration::from_secs(2)));
-        Ok(())
+    fn node_default_profile_should_be_robust_and_carry_its_bound() {
+        let default_profile = SessionFlowControl::default();
+        assert_eq!(default_profile, SessionFlowControl::Robust);
+        assert_eq!(
+            default_profile.to_config(),
+            Some(FlowControlConfig::robust())
+        );
+        assert_eq!(
+            default_profile.max_frame_age(),
+            Some(Duration::from_secs(2))
+        );
     }
 }
