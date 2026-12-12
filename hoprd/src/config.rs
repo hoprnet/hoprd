@@ -7,7 +7,7 @@ use hopr_lib::{
         SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
     },
     exports::transport::{
-        HoprProtocolConfig, TagAllocatorConfig,
+        HoprProtocolConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
         output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
@@ -139,8 +139,7 @@ fn default_max_sessions() -> usize {
     HoprLibConfig::default()
         .protocol
         .session
-        .tag_allocator
-        .session as usize
+        .maximum_managed_sessions
 }
 
 fn default_session_establish_max_retries() -> usize {
@@ -907,10 +906,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 session: SessionGlobalConfig {
                     idle_timeout: value.network.session_idle_timeout,
                     establish_max_retries: value.network.session_establish_max_retries,
-                    tag_allocator: TagAllocatorConfig {
-                        session: value.network.maximum_sessions as u64,
-                        ..Default::default()
-                    },
+                    maximum_managed_sessions: value.network.maximum_sessions,
                     ..Default::default()
                 },
                 pix: PixGlobalConfig {
@@ -956,6 +952,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         // `commitment_recommit_interval` is sized upstream for the deployed profile.
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
+                        max_recovery_silence: supervision_defaults.max_recovery_silence,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
@@ -1534,6 +1531,10 @@ path_planner:
 
         assert_eq!(supervision.max_failed_cycles, defaults.max_failed_cycles);
         assert_eq!(supervision.max_recovery_idle, defaults.max_recovery_idle);
+        assert_eq!(
+            supervision.max_recovery_silence,
+            defaults.max_recovery_silence
+        );
         assert_eq!(
             supervision.max_off_front_share_fraction,
             defaults.max_off_front_share_fraction
