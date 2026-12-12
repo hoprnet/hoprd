@@ -7,7 +7,7 @@ use hopr_lib::{
         SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
     },
     exports::transport::{
-        HoprProtocolConfig, TagAllocatorConfig,
+        HoprProtocolConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
         output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
@@ -139,8 +139,7 @@ fn default_max_sessions() -> usize {
     HoprLibConfig::default()
         .protocol
         .session
-        .tag_allocator
-        .session as usize
+        .maximum_managed_sessions
 }
 
 fn default_session_establish_max_retries() -> usize {
@@ -907,10 +906,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 session: SessionGlobalConfig {
                     idle_timeout: value.network.session_idle_timeout,
                     establish_max_retries: value.network.session_establish_max_retries,
-                    tag_allocator: TagAllocatorConfig {
-                        session: value.network.maximum_sessions as u64,
-                        ..Default::default()
-                    },
+                    maximum_managed_sessions: value.network.maximum_sessions,
                     ..Default::default()
                 },
                 pix: PixGlobalConfig {
