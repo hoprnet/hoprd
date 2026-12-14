@@ -288,18 +288,17 @@ fn session_config_error_response(err: ApiErrorStatus) -> (StatusCode, ApiErrorSt
 
 fn capabilities_support_flow_control(capabilities: SessionCapabilities) -> bool {
     use hopr_lib::exports::transport::SessionCapability as TransportCapability;
-    capabilities.contains(TransportCapability::Segmentation)
-        && (capabilities.contains(TransportCapability::RetransmissionAck)
-            || capabilities.contains(TransportCapability::RetransmissionNack))
+    capabilities
+        .contains(TransportCapability::Segmentation | TransportCapability::RetransmissionAck)
 }
 
 /// Resolves flow-control and frame-age settings from the per-request override, node default, and
 /// negotiated session capabilities.
 ///
-/// Reliable sessions (those with segmentation and retransmission) inherit `node_default` unless
-/// `requested` overrides it, and pair the resolved profile's `max_frame_age`. Stateless sessions
-/// (such as default UDP sessions) run without flow control; explicitly requesting `clean` or
-/// `robust` on a stateless session returns [`ApiErrorStatus::InvalidInputDetail`].
+/// Reliable sessions (those with segmentation and `RetransmissionAck`) inherit `node_default`
+/// unless `requested` overrides it, and pair the resolved profile's `max_frame_age`. Stateless
+/// sessions (such as default UDP sessions) run without flow control; explicitly requesting `clean`
+/// or `robust` without `RetransmissionAck` returns [`ApiErrorStatus::InvalidInputDetail`].
 fn resolve_session_flow_control(
     capabilities: SessionCapabilities,
     requested: Option<crate::config::SessionFlowControl>,
@@ -319,7 +318,7 @@ fn resolve_session_flow_control(
         Some(crate::config::SessionFlowControl::Clean | crate::config::SessionFlowControl::Robust)
     ) {
         Err(ApiErrorStatus::InvalidInputDetail(
-            "flow_control requires RetransmissionAck or RetransmissionNack capability and cannot be enabled on stateless sessions"
+            "flow_control requires Segmentation and RetransmissionAck capabilities and cannot be enabled on stateless or NACK-only sessions"
                 .into(),
         ))
     } else {
@@ -1424,6 +1423,24 @@ mod tests {
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         assert_eq!(cfg.flow_control, SessionFlowControl::Clean.to_config());
+
+        // NACK-only sessions (without RetransmissionAck) do not produce ACKs and cannot run
+        // window-based flow control.
+        let nack_only = hopr_lib::exports::transport::SessionCapability::Segmentation
+            | hopr_lib::exports::transport::SessionCapability::RetransmissionNack;
+        assert_eq!(
+            resolve_session_flow_control(nack_only, None, SessionFlowControl::Robust)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?,
+            (None, None)
+        );
+        assert!(matches!(
+            resolve_session_flow_control(
+                nack_only,
+                Some(SessionFlowControl::Robust),
+                SessionFlowControl::Robust,
+            ),
+            Err(ApiErrorStatus::InvalidInputDetail(_))
+        ));
         Ok(())
     }
 
