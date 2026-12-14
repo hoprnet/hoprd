@@ -338,6 +338,32 @@ node after a sampled delay. Granularity:
     - { from: 1, to: 0, delay: "10ms" }
   ```
 
+A `per_node` entry may also be a map that adds **loss** and a **rate cap** to everything
+arriving at that node, so it behaves like a lossy or saturated relay rather than only a slow one:
+
+```yaml
+per_node:
+  1: "uniform:14ms,26ms" # delay only
+  2: { delay: "uniform:14ms,26ms", loss: 0.2 } # 20 % of datagrams dropped independently
+  3: { loss: 0.2, burst: 4 } # same share, in runs of 4 on average (Gilbert-Elliott)
+  4: { rate_pps: 50, host: dc-a } # 50 datagrams/s; the excess queues, past 1 s it drops
+  5: { rate_pps: 50, host: dc-a } # same host: nodes 4 and 5 share one 50 pps budget
+  7: { rate_pps: 1500, backlog: 5s } # saturated relay: excess waits up to 5 s, then drops
+  6: { overload: { above_pps: 20, delay: "normal:50ms,150ms", loss: 0.05 } } # fine when idle, bad under load
+```
+
+- `loss` is the long-run share of dropped datagrams, in `[0, 1]`. Without `burst` drops are
+  independent; `burst` is the mean run length of drops and must be ≥ 1 and ≥ `loss / (1 - loss)`.
+- `rate_pps` counts UDP datagrams (QUIC packets), not HOPR packets. A queued datagram keeps its
+  order; once the queue holds more than `backlog` (default 1 s) it is tail-dropped. A relay over
+  its cap thus gains seconds of delay before it loses anything, as saturated production relays do.
+- `host` puts nodes behind one shared rate budget and one load, like several relayers on one machine.
+- `overload` adds `delay` and `loss` only while the inbound rate (datagrams/s, decayed over 1 s;
+  per `host` when set) is above `above_pps`. Unlike `rate_pps` there is no queue: each datagram
+  over the threshold draws its own extra delay, so it models a relay that degrades under traffic.
+- Loss acts on QUIC datagrams, so QUIC may retransmit what was dropped: at the HOPR layer part of
+  the loss can surface as delay instead.
+
 Delay spec forms: `100ms` (fixed), `100ms±30ms` / `100ms+-30ms` (uniform
 `[mean-jitter, mean+jitter]`), `uniform:min,max` (half-open `[min, max)`, requires `max > min` — a degenerate
 range is a parse error; use a fixed delay instead), `normal:mean,stddev`. Durations accept `us`/`µs`, `ms` (default), `s`.
