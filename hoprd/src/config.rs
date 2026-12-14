@@ -136,11 +136,8 @@ fn default_session_idle_timeout() -> Duration {
 }
 
 fn default_max_sessions() -> usize {
-    HoprLibConfig::default()
-        .protocol
-        .session
-        .tag_allocator
-        .session as usize
+    // Upstream's former Session tag partition size, which this setting used to configure.
+    2048
 }
 
 fn default_session_establish_max_retries() -> usize {
@@ -665,7 +662,8 @@ pub struct UserHoprNetworkConfig {
     #[default(default_session_idle_timeout())]
     #[serde(default = "default_session_idle_timeout", with = "humantime_serde")]
     pub session_idle_timeout: Duration,
-    /// Maximum number of outgoing or incoming Sessions allowed by the Session manager
+    /// Deprecated and ignored: hopr-lib removed the Session tag partition this limit configured
+    /// (hoprnet#8837). Kept so existing configs still load; it will be removed in a later release.
     #[default(default_max_sessions())]
     #[serde(default = "default_max_sessions")]
     pub maximum_sessions: usize,
@@ -907,10 +905,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 session: SessionGlobalConfig {
                     idle_timeout: value.network.session_idle_timeout,
                     establish_max_retries: value.network.session_establish_max_retries,
-                    tag_allocator: TagAllocatorConfig {
-                        session: value.network.maximum_sessions as u64,
-                        ..Default::default()
-                    },
+                    tag_allocator: TagAllocatorConfig::default(),
                     ..Default::default()
                 },
                 pix: PixGlobalConfig {
@@ -956,6 +951,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         // `commitment_recommit_interval` is sized upstream for the deployed profile.
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
+                        max_recovery_silence: supervision_defaults.max_recovery_silence,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
