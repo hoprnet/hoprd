@@ -1822,11 +1822,36 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         Ok(())
     }
 
+    /// The sample configs are what operators copy, so each must parse, have valid strategies and
+    /// keep the Safe allowance topped up.
     #[test]
-    fn example_config_should_be_serializable_into_string() -> anyhow::Result<()> {
-        serde_saphyr::from_str::<HoprdConfig>(include_str!(
-            "../../deploy/compose/hoprd/conf/hoprd.cfg.yaml"
-        ))?;
+    fn sample_configs_should_parse_validate_and_run_auto_approval() -> anyhow::Result<()> {
+        for (name, sample) in [
+            (
+                "compose",
+                include_str!("../../deploy/compose/hoprd/conf/hoprd.cfg.yaml"),
+            ),
+            (
+                "nfpm",
+                include_str!("../../deploy/nfpm/hoprd-sample.cfg.yaml"),
+            ),
+        ] {
+            let cfg = serde_saphyr::from_str::<HoprdConfig>(sample)
+                .with_context(|| format!("{name} sample config must deserialize"))?;
+            // Only the strategy section: the compose sample leaves the identity password to the
+            // environment, so the full config validates only for nfpm (tested below).
+            cfg.strategy
+                .validate()
+                .with_context(|| format!("{name} sample strategies must validate"))?;
+            #[cfg(feature = "runtime-tokio")]
+            assert!(
+                cfg.strategy.strategies.iter().any(|s| matches!(
+                    s,
+                    crate::strategy::StrategyKind::AutoApproval(c) if *c == Default::default()
+                )),
+                "{name} sample config must run AutoApproval with the default amounts"
+            );
+        }
         Ok(())
     }
 
