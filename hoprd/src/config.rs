@@ -135,11 +135,6 @@ fn default_session_idle_timeout() -> Duration {
     HoprLibConfig::default().protocol.session.idle_timeout
 }
 
-fn default_max_sessions() -> usize {
-    // Upstream's former Session tag partition size, which this setting used to configure.
-    2048
-}
-
 fn default_session_establish_max_retries() -> usize {
     HoprLibConfig::default()
         .protocol
@@ -664,9 +659,8 @@ pub struct UserHoprNetworkConfig {
     pub session_idle_timeout: Duration,
     /// Deprecated and ignored: hopr-lib removed the Session tag partition this limit configured
     /// (hoprnet#8837). Kept so existing configs still load; it will be removed in a later release.
-    #[default(default_max_sessions())]
-    #[serde(default = "default_max_sessions")]
-    pub maximum_sessions: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_sessions: Option<usize>,
     /// How many retries are made to establish an outgoing HOPR Session
     #[default(default_session_establish_max_retries())]
     #[serde(default = "default_session_establish_max_retries")]
