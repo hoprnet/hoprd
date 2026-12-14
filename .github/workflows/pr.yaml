@@ -383,7 +383,7 @@ jobs:
       # Pinned by digest so a chain-image rebuild cannot silently break CI.
       # Keep in sync with localcluster/docker-compose.yml.
       CHAIN_IMAGE: >-
-        europe-west3-docker.pkg.dev/hoprassociation/docker-images/bloklid-anvil@sha256:4759ab083b106283e96f3740e23634de2fdf9abf209cd0539932a39b5f64dcc1
+        europe-west3-docker.pkg.dev/hoprassociation/docker-images/bloklid-anvil@sha256:0824362a4f04ee87f6b2f5fc5832f26d2a98e21f693dd16b73b0cc58854952c5
     steps:
       - name: Start a local cluster and verify it becomes usable
         uses: hoprnet/hopr-workflows/actions/nix-action@43c833e72dffe4f2f3be60193733e5657f8aa0d7 # nix-action-v2.0.0
