@@ -6,6 +6,7 @@ pub mod curvy_grant;
 pub mod identity;
 pub mod latency;
 pub mod lock;
+pub mod loss;
 pub mod relay;
 pub mod state;
 pub mod summary;

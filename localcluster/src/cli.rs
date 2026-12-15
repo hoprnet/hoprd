@@ -192,6 +192,18 @@ pub struct Args {
     #[arg(long, value_parser = parse_latency)]
     pub latency: Option<Latency>,
 
+    /// Inject artificial packet loss on inter-node P2P traffic, on top of the same per-node UDP
+    /// relay `--latency` starts (so this requires `--latency` to also be set, even a near-zero
+    /// delay — loss and delay shape the same forwarded datagram).
+    ///
+    /// - a global loss rate — `1%`, `0.01`
+    /// - `config:<path>` — YAML file with per-node / per-link overrides (same shape as
+    ///   `--latency config:`, with a `loss:` key in place of `delay:`)
+    ///
+    /// e.g. `--latency 1ms --loss 1%`.
+    #[arg(long, value_parser = parse_loss_spec, requires = "latency")]
+    pub loss: Option<Loss>,
+
     /// Enable the PIX strategy.
     ///
     /// Each node will participate in PIX as both entry and exit, handling
@@ -269,6 +281,50 @@ impl From<&Latency> for u16 {
     fn from(l: &Latency) -> u16 {
         l.port_base
     }
+}
+
+/// Where the packet-loss rate comes from. The two forms are mutually exclusive.
+#[derive(Clone, Debug)]
+pub enum LossKind {
+    /// A single global loss rate, parsed at CLI-parse time.
+    Fixed(f64),
+    /// A YAML file with per-node / per-link overrides (read lazily by [`Loss::resolve`]).
+    Config(PathBuf),
+}
+
+/// Packet loss requested on the CLI. Rides the relay `--latency` already starts — there is no
+/// separate port or relay for loss.
+#[derive(Clone, Debug)]
+pub struct Loss {
+    pub kind: LossKind,
+}
+
+impl Loss {
+    /// Resolve the loss model the relays apply. Errors on an unreadable/invalid config file or
+    /// a config that yields no loss.
+    pub fn resolve(&self) -> Result<crate::loss::LossConfig, String> {
+        match &self.kind {
+            LossKind::Fixed(rate) => Ok(crate::loss::LossConfig::global(*rate)),
+            LossKind::Config(path) => {
+                let contents = std::fs::read_to_string(path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                let cfg = crate::loss::LossConfig::from_yaml(&contents)?;
+                if cfg.is_empty() {
+                    return Err(format!("loss config {} produced no loss", path.display()));
+                }
+                Ok(cfg)
+            }
+        }
+    }
+}
+
+/// Parse `--loss`: a global loss spec (`1%`, `0.01`) or a `config:<path>`.
+fn parse_loss_spec(s: &str) -> Result<Loss, String> {
+    let kind = match s.strip_prefix("config:") {
+        Some(path) => LossKind::Config(PathBuf::from(path)),
+        None => LossKind::Fixed(crate::loss::parse_loss(s)?),
+    };
+    Ok(Loss { kind })
 }
 
 /// Parse `--latency`: `<spec-or-config>[@<port>]`. The body is either a delay spec or a
