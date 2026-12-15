@@ -113,6 +113,15 @@ async fn main() -> Result<()> {
         .map(|l| l.resolve())
         .transpose()
         .map_err(|e| anyhow::anyhow!("invalid latency configuration: {e}"))?;
+    // `--loss` is clap-`requires`d on `--latency`, so this rides the same relay below rather
+    // than needing its own activation check.
+    let loss_model = args
+        .loss
+        .as_ref()
+        .map(|l| l.resolve())
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("invalid loss configuration: {e}"))?
+        .unwrap_or_default();
 
     let data_dir = args.data_dir.clone();
     fs::create_dir_all(&data_dir).context("failed to create data directory")?;
@@ -233,6 +242,7 @@ async fn main() -> Result<()> {
         if let (Some(latency_cfg), Some(latency)) = (&latency_model, &args.latency) {
             // Relays must be listening before nodes start dialing the announced relay ports.
             let latency_cfg = Arc::new(latency_cfg.clone());
+            let loss_cfg = Arc::new(loss_model.clone());
             let port_base = latency.port_base;
             info!("latency relays enabled (relay base port {port_base})");
             // `auto`/`0.0.0.0` aren't resolvable hostnames; map to the same loopback the
@@ -259,6 +269,7 @@ async fn main() -> Result<()> {
                     target,
                     p2p_port_base: args.p2p_port_base,
                     latency: latency_cfg.clone(),
+                    loss: loss_cfg.clone(),
                     blocked: blocked.clone(),
                     stalled: stalled.clone(),
                 })

@@ -41,6 +41,7 @@ use tokio::{
 use tracing::warn;
 
 use crate::latency::{DelayDist, LatencyConfig};
+use crate::loss::{LossConfig, should_drop};
 
 /// Largest datagram the relay will buffer. QUIC datagrams stay well under this.
 const MAX_DATAGRAM: usize = 64 * 1024;
@@ -87,6 +88,9 @@ pub struct RelayConfig {
     pub p2p_port_base: u16,
     /// Latency model resolved per directed link.
     pub latency: Arc<LatencyConfig>,
+    /// Packet-loss model resolved per directed link. Rides the same relay `latency` starts: a
+    /// node with no latency relay never sees this checked at all.
+    pub loss: Arc<LossConfig>,
     /// Directed links `(src, dst)` whose datagrams are dropped, to partition two nodes at runtime.
     pub blocked: BlockedLinks,
     /// Directed links that periodically hold every datagram back, to emulate a relay that trickles.
@@ -260,12 +264,18 @@ async fn new_upstream(
     let peer_idx = peer_index(&cfg, peer);
     let forward_delay = cfg.latency.resolve(peer_idx, cfg.node_id);
     let return_delay = cfg.latency.resolve(cfg.node_id, peer_idx);
+    let forward_loss = cfg.loss.resolve(peer_idx, cfg.node_id);
+    let return_loss = cfg.loss.resolve(cfg.node_id, peer_idx);
 
     let mut tasks = JoinSet::new();
 
     // Return leg: node X -> peer Y, sent from the listen socket back to the peer.
-    let (return_tx, return_worker) =
-        sender_worker(listen, ForwardTarget::SendTo(peer), return_delay);
+    let (return_tx, return_worker) = sender_worker(
+        listen,
+        ForwardTarget::SendTo(peer),
+        return_delay,
+        return_loss,
+    );
     tasks.spawn(return_worker);
 
     let reader = upstream.clone();
@@ -290,8 +300,12 @@ async fn new_upstream(
         }
     });
 
-    let (forward_tx, forward_worker) =
-        sender_worker(upstream, ForwardTarget::Connected, forward_delay);
+    let (forward_tx, forward_worker) = sender_worker(
+        upstream,
+        ForwardTarget::Connected,
+        forward_delay,
+        forward_loss,
+    );
     tasks.spawn(forward_worker);
 
     Ok(Session {
@@ -316,10 +330,14 @@ enum ForwardTarget {
 /// Each datagram's release time is `arrival + sampled_delay`; datagrams are sent in
 /// release-time order via a min-heap. A fixed delay preserves order; jitter lets a packet
 /// with a smaller delay overtake an earlier one, so reordering happens naturally.
+///
+/// `loss` is rolled once per datagram, independent of `delay`: a dropped datagram never
+/// enters the release heap at all, exactly as a lossy link would never deliver it.
 fn sender_worker(
     socket: Arc<UdpSocket>,
     target: ForwardTarget,
     delay: Option<DelayDist>,
+    loss: Option<f64>,
 ) -> (mpsc::Sender<Pending>, impl std::future::Future<Output = ()>) {
     let (tx, mut rx) = mpsc::channel::<Pending>(RELAY_QUEUE_CAP);
     let worker = async move {
@@ -346,7 +364,9 @@ fn sender_worker(
             tokio::select! {
                 maybe = rx.recv() => match maybe {
                     Some((arrival, datagram)) => {
-                        if heap.len() >= RELAY_QUEUE_CAP {
+                        if should_drop(loss) {
+                            tracing::trace!("relay dropping datagram (configured loss)");
+                        } else if heap.len() >= RELAY_QUEUE_CAP {
                             warn!("relay release heap full; dropping datagram");
                         } else {
                             let sampled = delay.map(|d| d.sample()).unwrap_or_default();
@@ -461,12 +481,22 @@ mod tests {
     use super::*;
 
     fn relay_cfg(node_id: usize, target: SocketAddr, latency: LatencyConfig) -> RelayConfig {
+        relay_cfg_with_loss(node_id, target, latency, LossConfig::default())
+    }
+
+    fn relay_cfg_with_loss(
+        node_id: usize,
+        target: SocketAddr,
+        latency: LatencyConfig,
+        loss: LossConfig,
+    ) -> RelayConfig {
         RelayConfig {
             node_id,
             listen: "127.0.0.1:0".parse().unwrap(),
             target,
             p2p_port_base: 9000,
             latency: Arc::new(latency),
+            loss: Arc::new(loss),
             blocked: Default::default(),
             stalled: Default::default(),
         }
@@ -530,6 +560,7 @@ mod tests {
             target: node_addr,
             p2p_port_base,
             latency: Arc::new(latency),
+            loss: Arc::new(LossConfig::default()),
             blocked: Default::default(),
             stalled: Default::default(),
         })
@@ -603,6 +634,47 @@ mod tests {
             got,
             (0u8..32).collect::<Vec<_>>(),
             "datagrams were reordered"
+        );
+
+        relay.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_drops_a_configured_fraction_of_forwarded_datagrams() {
+        let node = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let node_addr = node.local_addr().unwrap();
+
+        let relay = spawn_relay(relay_cfg_with_loss(
+            0,
+            node_addr,
+            LatencyConfig::default(),
+            LossConfig::global(0.5),
+        ))
+        .await
+        .unwrap();
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        const SENT: u8 = 200;
+        for i in 0..SENT {
+            client.send_to(&[i], relay.listen_addr()).await.unwrap();
+        }
+
+        let mut received = 0u32;
+        let mut buf = [0u8; 1];
+        // A node that received every datagram would block here forever on the last one(s)
+        // never sent; bound the wait instead of counting on an exact total.
+        loop {
+            match tokio::time::timeout(Duration::from_millis(500), node.recv_from(&mut buf)).await {
+                Ok(Ok(_)) => received += 1,
+                _ => break,
+            }
+        }
+
+        // Binomial(200, 0.5): stddev ~7, so a band of ±5 stddev is generous against flakiness
+        // while still failing loudly if loss were off (received ~= 200) or total (received ~= 0).
+        assert!(
+            (65..=135).contains(&received),
+            "expected roughly half of {SENT} datagrams to arrive at a 50% loss rate, got {received}"
         );
 
         relay.abort();
