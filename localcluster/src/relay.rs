@@ -217,6 +217,12 @@ async fn run_relay(cfg: Arc<RelayConfig>, listen: Arc<UdpSocket>) {
         let session = sessions.get_mut(&peer).expect("inserted above");
         session.last_seen = Instant::now();
         // Node X's loss and rate cap; `None` is a drop.
+        if cfg
+            .latency
+            .drops_on_link(peer_index(&cfg, peer), cfg.node_id)
+        {
+            continue;
+        }
         let Some(queued) = cfg.latency.admit(cfg.node_id) else {
             continue;
         };
@@ -280,6 +286,7 @@ async fn new_upstream(
         loop {
             match reader.recv(&mut buf).await {
                 Ok(_) if is_blocked(&blocked, node_id, peer_idx) => {}
+                Ok(_) if latency.drops_on_link(node_id, peer_idx) => {}
                 // Peer Y's loss and rate cap apply to what node X sends it; `None` is a drop.
                 Ok(len) => match latency.admit(peer_idx).map(|queued| {
                     return_tx.try_send((

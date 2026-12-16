@@ -336,6 +336,7 @@ node after a sampled delay. Granularity:
   per_link:
     - { from: 0, to: 1, delay: "500ms" } # directed link 0 → 1
     - { from: 1, to: 0, delay: "10ms" }
+    - { from: 2, to: 0, loss: 0.01 } # 1 % of datagrams 2 → 0 dropped, 0 → 2 untouched
   ```
 
 A `per_node` entry may also be a map that adds **loss** and a **rate cap** to everything

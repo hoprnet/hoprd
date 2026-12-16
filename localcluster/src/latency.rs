@@ -227,6 +227,8 @@ pub struct LatencyConfig {
     pub per_link: HashMap<(usize, usize), DelayDist>,
     /// Loss and rate cap keyed by destination node.
     pub shape: HashMap<usize, NodeShape>,
+    /// Independent loss keyed by `(src, dst)`, on top of the destination's own `shape`.
+    pub link_loss: HashMap<(usize, usize), f64>,
     state: Arc<Mutex<ShapeState>>,
 }
 
@@ -254,6 +256,14 @@ impl LatencyConfig {
             && self.per_node.is_empty()
             && self.per_link.is_empty()
             && self.shape.is_empty()
+            && self.link_loss.is_empty()
+    }
+
+    /// True when the directed link `src → dst` drops this datagram (`per_link` `loss`).
+    pub fn drops_on_link(&self, src: usize, dst: usize) -> bool {
+        self.link_loss
+            .get(&(src, dst))
+            .is_some_and(|&loss| rand::rng().random::<f64>() < loss)
     }
 
     /// Fate of a datagram arriving at `dst` now: `None` drops it, `Some(wait)` is how long it is
@@ -376,7 +386,19 @@ impl LatencyConfig {
         let per_link = raw
             .per_link
             .iter()
-            .map(|link| Ok(((link.from, link.to), parse_delay(&link.delay)?)))
+            .filter_map(|link| Some(((link.from, link.to), link.delay.as_deref()?)))
+            .map(|(key, spec)| Ok((key, parse_delay(spec)?)))
+            .collect::<Result<_, String>>()?;
+        let link_loss = raw
+            .per_link
+            .iter()
+            .filter(|link| link.loss > 0.0)
+            .map(|link| {
+                if link.loss > 1.0 {
+                    return Err(format!("per_link loss {} must be within [0, 1]", link.loss));
+                }
+                Ok(((link.from, link.to), link.loss))
+            })
             .collect::<Result<_, String>>()?;
 
         Ok(Self {
@@ -384,6 +406,7 @@ impl LatencyConfig {
             per_node,
             per_link,
             shape,
+            link_loss,
             ..Default::default()
         })
     }
@@ -433,7 +456,9 @@ struct RawOverload {
 struct RawLink {
     from: usize,
     to: usize,
-    delay: String,
+    delay: Option<String>,
+    #[serde(default)]
+    loss: f64,
 }
 
 /// Parse a delay spec into a [`DelayDist`].
@@ -720,6 +745,26 @@ per_node:
             Some("14-26ms uniform, loss 20% (burst 3), 50 pps on host dc-a")
         );
         assert_eq!(cfg.describe_inbound(3, 4).as_deref(), Some("loss 50%"));
+        Ok(())
+    }
+
+    #[test]
+    fn per_link_loss_should_drop_only_its_own_direction() -> anyhow::Result<()> {
+        let cfg = shaped(
+            "per_link:\n  - { from: 0, to: 1, loss: 0.5 }\n  - { from: 1, to: 0, delay: \"10ms\" }",
+        )?;
+        let dropped = (0..20_000).filter(|_| cfg.drops_on_link(0, 1)).count();
+        assert!(
+            (9_000..11_000).contains(&dropped),
+            "0 -> 1 dropped {dropped} of 20000 at 50 %"
+        );
+        assert!(
+            !(0..1_000).any(|_| cfg.drops_on_link(1, 0)),
+            "1 -> 0 has no loss"
+        );
+        assert_eq!(cfg.resolve(0, 1), None, "a loss-only link adds no delay");
+        assert!(cfg.resolve(1, 0).is_some());
+        assert!(shaped("per_link:\n  - { from: 0, to: 1, loss: 1.5 }").is_err());
         Ok(())
     }
 
