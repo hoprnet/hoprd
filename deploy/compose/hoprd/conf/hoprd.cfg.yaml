@@ -18,9 +18,10 @@ api:
     address:
       IPv4: 0.0.0.0
     port: 3001
-  # Flow-control (AIMD send-window) profile for sessions this node initiates as a
-  # client via the session API: off | clean | robust. Only affects node-originated
-  # sessions — relays and exit nodes never run flow control. Default: robust.
+  # Flow-control (AIMD send-window) profile for reliable sessions this node initiates as a
+  # client through the session API: off | clean | robust. Applies only to sessions with
+  # Segmentation and RetransmissionAck capabilities (TCP by default). Stateless UDP sessions,
+  # NACK-only sessions, relays, and exit nodes never run flow control. Default: robust.
   session_flow_control: robust
 strategy:
   allow_recursive: false
