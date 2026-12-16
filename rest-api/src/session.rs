@@ -267,11 +267,11 @@ pub(crate) struct SessionClientRequest {
     pub max_client_sessions: Option<usize>,
     /// Flow-control (AIMD send-window) profile for reliable sessions: `off` | `clean` | `robust`.
     ///
-    /// Flow control paces the entry (sending) side of sessions with retransmission capabilities
-    /// (TCP sessions by default). When omitted on a reliable session, the node's configured
-    /// default (`api.session_flow_control`) is used. Stateless sessions (such as default UDP
-    /// sessions) leave flow control disabled; requesting `clean` or `robust` on a stateless
-    /// session is rejected.
+    /// Flow control paces the entry (sending) side of reliable sessions (`Segmentation` and
+    /// `RetransmissionAck`, TCP sessions by default). When omitted on a reliable session, the node
+    /// uses `api.session_flow_control`. Stateless and NACK-only sessions (such as default UDP
+    /// sessions) leave flow control disabled. Requesting `clean` or `robust` on those sessions
+    /// returns an error.
     #[serde(default)]
     pub flow_control: Option<crate::config::SessionFlowControl>,
 }

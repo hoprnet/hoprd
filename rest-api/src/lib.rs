@@ -110,7 +110,7 @@ pub(crate) struct InternalState<H> {
     pub hopr: Arc<H>,
     pub open_listeners: Arc<ListenerJoinHandles>,
     pub default_listen_host: std::net::SocketAddr,
-    /// Flow-control profile applied to sessions this node initiates as a client.
+    /// Flow-control profile applied to reliable sessions this node initiates as a client.
     pub session_flow_control: crate::config::SessionFlowControl,
 }
 
