@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["hoprd", "rest-api", "rest-api-client", "localcluster"]
+exclude = ["vendor/libp2p-quic"]
 
 [workspace.package]
 rust-version = "1.98"
@@ -181,3 +182,8 @@ codegen-units = 16
 
 [workspace.metadata.cargo-shear]
 ignored = ["hopr-api"]
+
+# libp2p-quic 0.14.0 plus an opt-in to Quinn's BBR (`HOPR_QUIC_CC=bbr`); upstream hard-codes CUBIC.
+# Drop once a released libp2p-quic exposes the congestion controller (hoprnet/hoprnet#8524).
+[patch.crates-io]
+libp2p-quic = { path = "vendor/libp2p-quic" }
