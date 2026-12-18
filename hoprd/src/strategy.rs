@@ -151,9 +151,14 @@ fn validate_execution_interval(interval: &Duration) -> std::result::Result<(), V
 ///           price_per_byte: "0.0001 wxHOPR"
 ///           max_ssa_allocation: "10 wxHOPR"
 ///         pool:
+///           pool_id: 0
 ///           max_deposit_tracking_time: 30s
 ///           gas_xdai_per_sweep: "0.01 xDai"
 /// ```
+///
+/// `pool_id` is the pool's id in the network's pool registry and defaults to 0, the original
+/// pool. A node that serves several pools has one `Pix` stanza per pool, each with its own
+/// `pool_id`, price and limits; an Exit also lists the pools in `incoming_session_pix.pools`.
 ///
 /// Both sections may be omitted; each falls back to the upstream defaults documented on the
 /// respective type. Note that the accepted keys under `pool` follow the build: the two pools
@@ -287,6 +292,56 @@ pub struct MultiStrategyConfig {
     #[serde(default = "empty_strategies")]
     #[validate(nested)]
     pub strategies: Vec<StrategyKind>,
+}
+
+impl MultiStrategyConfig {
+    /// The registry ids of the deposit pools of all `Pix` stanzas, nested ones included, in order.
+    #[cfg(feature = "pix")]
+    pub fn pix_pool_ids(&self) -> Vec<hopr_lib::api::node::PixPoolId> {
+        self.strategies
+            .iter()
+            .flat_map(|strategy| match strategy {
+                StrategyKind::Pix(cfg) => vec![cfg.pool.pool_id],
+                StrategyKind::Multi(nested) => nested.pix_pool_ids(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Checks the `Pix` stanzas against each other and against the pools the Exit serves.
+    ///
+    /// Each pool has at most one strategy: two would both act on that pool's events. And once a
+    /// node runs PIX strategies at all, every pool it serves as an Exit needs one, or a Session in
+    /// that pool would never get its deposit data.
+    #[cfg(feature = "pix")]
+    pub fn validate_pix_pools(
+        &self,
+        served: &[hopr_lib::api::node::PixPoolId],
+    ) -> std::result::Result<(), ValidationError> {
+        let pools = self.pix_pool_ids();
+        if let Some(repeated) = pools
+            .iter()
+            .enumerate()
+            .find_map(|(index, pool)| pools[..index].contains(pool).then_some(pool))
+        {
+            return Err(ValidationError::new("pix_pool_repeated").with_message(
+                format!("two `Pix` strategies run the deposit pool {repeated}; each needs a `pool_id` of its own").into(),
+            ));
+        }
+        if let Some(unserved) = served
+            .iter()
+            .find(|pool| !pools.is_empty() && !pools.contains(pool))
+        {
+            return Err(ValidationError::new("pix_pool_without_strategy").with_message(
+                format!(
+                    "`incoming_session_pix.pools` lists the deposit pool {unserved}, but no `Pix` strategy has that \
+                     `pool_id`"
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Default HOPRd strategy configuration.
@@ -494,6 +549,7 @@ where
                 // asserts against.
                 tracing::info!(
                     pool = POOL,
+                    pool_id = %sub_cfg.pool.pool_id,
                     price_per_byte = %sub_cfg.strategy.price_per_byte,
                     max_ssa_allocation = %sub_cfg.strategy.max_ssa_allocation,
                     max_deposit_tracking_time = ?sub_cfg.pool.max_deposit_tracking_time,
