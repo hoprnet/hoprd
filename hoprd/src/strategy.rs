@@ -1,11 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use hopr_lib::api::{
-    chain::{
-        ChainReadAccountOperations, ChainReadChannelOperations, ChainReadSafeOperations,
-        ChainValues, ChainWriteChannelOperations, ChainWriteSafeAllowanceOperations,
-        ChainWriteTicketOperations,
-    },
+    chain::ChainWriteSafeAllowanceOperations,
     node::{
         ActionableEventSource, HasChainApi, HasGraphView, HasNetworkView, HasTicketManagement,
         PacketTransport,
@@ -386,19 +382,10 @@ pub fn build_strategies<N>(
 ) -> anyhow::Result<Box<dyn Strategy + Send>>
 where
     N: ActionableEventSource
-        + HasChainApi<
-            ChainApi: ChainReadAccountOperations
-                          + ChainReadChannelOperations
-                          + ChainReadSafeOperations
-                          + ChainValues
-                          + ChainWriteChannelOperations
-                          + ChainWriteSafeAllowanceOperations
-                          + ChainWriteTicketOperations
-                          + Clone
-                          + Send
-                          + Sync
-                          + 'static,
-        > + HasGraphView
+        // `HasChainApi` already brings the whole `HoprChainApi`; the allowance write is kept out
+        // of it in hopr-api 6.x, so it is the one chain capability named here.
+        + HasChainApi<ChainApi: ChainWriteSafeAllowanceOperations>
+        + HasGraphView
         + HasNetworkView
         + HasTicketManagement<TicketManager: TicketManagement + Clone + Send + Sync + 'static>
         + PacketTransport
@@ -435,19 +422,10 @@ fn build_strategies_inner<N>(
 ) -> anyhow::Result<Box<dyn Strategy + Send>>
 where
     N: ActionableEventSource
-        + HasChainApi<
-            ChainApi: ChainReadAccountOperations
-                          + ChainReadChannelOperations
-                          + ChainReadSafeOperations
-                          + ChainValues
-                          + ChainWriteChannelOperations
-                          + ChainWriteSafeAllowanceOperations
-                          + ChainWriteTicketOperations
-                          + Clone
-                          + Send
-                          + Sync
-                          + 'static,
-        > + HasGraphView
+        // `HasChainApi` already brings the whole `HoprChainApi`; the allowance write is kept out
+        // of it in hopr-api 6.x, so it is the one chain capability named here.
+        + HasChainApi<ChainApi: ChainWriteSafeAllowanceOperations>
+        + HasGraphView
         + HasNetworkView
         + HasTicketManagement<TicketManager: TicketManagement + Clone + Send + Sync + 'static>
         + PacketTransport
