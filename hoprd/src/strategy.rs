@@ -298,8 +298,8 @@ pub struct MultiStrategyConfig {
 /// - `AutoRedeeming` *(requires `runtime-tokio` feature)*: redeems single tickets on channel close if worth at least 1
 ///   wxHOPR.
 /// - `AutoApproval` *(requires `runtime-tokio` feature)*: sets the wxHOPR allowance of the node's Safe for the
-///   Channels contract back to 1000 wxHOPR when it drops below 100 wxHOPR, so channel opening and funding
-///   do not revert.
+///   Channels contract to 750 single-hop ticket face values when it drops below a tenth of that, so channel
+///   opening and funding do not revert.
 /// - `ChannelLifecycle` *(requires `runtime-tokio` feature)*: unified strategy that automatically opens, funds,
 ///   tops up, closes, and finalizes outgoing payment channels based on peer connectivity and quality.
 ///
