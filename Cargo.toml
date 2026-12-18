@@ -15,22 +15,23 @@ hoprd = { path = "hoprd", default-features = false }
 hoprd-api = { path = "rest-api", default-features = false }
 hoprd-api-client = { path = "rest-api-client" }
 
-hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
-hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
+hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "983413dfd8d09c75f9bba7276bb6bfc99fe719f8", default-features = false }
+hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "983413dfd8d09c75f9bba7276bb6bfc99fe719f8", default-features = false }
 
 # crates.io HOPR deps
-hopr-api = { version = "=7.0.0" }
-hopr-chain-connector = "0.38.0"
-hopr-ct-full-network = { version = "0.13.0", default-features = false }
-hopr-network-graph = { version = "0.14.0", default-features = false }
-hopr-session-server-forwarder = { version = "0.9.0", default-features = false }
+hopr-api = { version = "=8.1.0" }
+hopr-chain-connector = "0.39.0"
+hopr-ct-full-network = { version = "0.16.0", default-features = false }
+hopr-network-graph = { version = "0.17.0", default-features = false }
+hopr-session-server-forwarder = { version = "0.10.0", default-features = false }
 hopr-strategy = { version = "13.0.0", default-features = false }
-hopr-ticket-manager = { version = "0.12.0", default-features = false, features = [
+hopr-ticket-manager = { version = "0.13.0", default-features = false, features = [
+  "manager",
   "redb",
   "cli",
   "serde",
 ] }
-hopr-transport-p2p = { version = "0.16.0", features = ["transport-quic"] }
+hopr-transport-p2p = { version = "0.17.0", features = ["transport-quic"] }
 
 # Third-party deps
 anyhow = "1.0.104"
@@ -178,6 +179,10 @@ debug = true
 strip = false
 lto = false
 codegen-units = 16
+
+# Unpublished: remove once hopr-api 8.1.0 is on crates.io (hoprnet/hopr-api#181).
+[patch.crates-io]
+hopr-api = { git = "https://github.com/hoprnet/hopr-api", rev = "59808b5d24a8453940608d848dc5b61e26937b80" }
 
 [workspace.metadata.cargo-shear]
 ignored = ["hopr-api"]
