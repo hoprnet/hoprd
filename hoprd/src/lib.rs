@@ -203,6 +203,7 @@ pub async fn main_inner(cfg: HoprdConfig, hopr_keys: HoprKeys) -> anyhow::Result
                 max_plausible_loopback_rtt: path_cfg.max_plausible_loopback_rtt,
                 starvation: StarvationParams::default(),
                 loopback_window,
+                ..Default::default()
             },
         )
         .map_err(anyhow::Error::msg)?,
