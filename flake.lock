@@ -23,16 +23,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1795685971,
-        "narHash": "sha256-k0eZdHv8S6c4zXOyTuoTLbyMaYsUuI7dRPrbQXOGxDY=",
+        "lastModified": 1793190023,
+        "narHash": "sha256-yRqbGBTrVoRLydxDaYVNZr8sjO2UUfYsysonmf8NfLY=",
         "owner": "0xCurvy",
         "repo": "rs-sdk",
-        "rev": "6ab33662a351049f773ba95f24a0ea43980c766d",
+        "rev": "fe2de273d6597cfd29be06c534d3d526100e5070",
         "type": "github"
       },
       "original": {
         "owner": "0xCurvy",
-        "ref": "v0.2.4",
+        "ref": "v0.2.0",
         "repo": "rs-sdk",
         "type": "github"
       }
