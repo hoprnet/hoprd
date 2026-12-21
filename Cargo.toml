@@ -15,8 +15,8 @@ hoprd = { path = "hoprd", default-features = false }
 hoprd-api = { path = "rest-api", default-features = false }
 hoprd-api-client = { path = "rest-api-client" }
 
-hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
-hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
+hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "d68cab592dd09c9db6f527fa46a3045769858ffe", default-features = false }
+hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "d68cab592dd09c9db6f527fa46a3045769858ffe", default-features = false }
 
 # crates.io HOPR deps
 hopr-api = { version = "=7.0.0" }
