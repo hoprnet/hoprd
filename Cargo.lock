@@ -6074,9 +6074,9 @@ dependencies = [
 
 [[package]]
 name = "hopr-strategy"
-version = "13.0.0"
+version = "14.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0d1a592f53e292079cd51bd669bed85d33f5e69030a4b65fef1f088e8b333e0"
+checksum = "5376bfa8c339e303604cddf24a307aeda8b7857d09f809ccc08ae264ec0133c9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6509,7 +6509,7 @@ dependencies = [
 
 [[package]]
 name = "hoprd"
-version = "5.0.9"
+version = "5.1.0"
 dependencies = [
  "anyhow",
  "async-signal",
