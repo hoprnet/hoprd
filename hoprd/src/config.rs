@@ -1030,6 +1030,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
                         max_recovery_silence: supervision_defaults.max_recovery_silence,
+                        max_shareless_surbs: supervision_defaults.max_shareless_surbs,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
@@ -1075,6 +1076,10 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 // is folded into the network graph, not a knob hoprd exposes. Taken from upstream's
                 // default rather than restated, so the number lives in one place.
                 surb_flush_interval: HoprProtocolConfig::default().surb_flush_interval,
+                // How often the transport rechecks the graph for SURB-starved peers and confirms
+                // them with a loopback (hoprnet#8885). Upstream's default, as the intervals above.
+                surb_collapse_recheck_interval: HoprProtocolConfig::default()
+                    .surb_collapse_recheck_interval,
                 // Relayer health is the path planner's mitigation for a relayer that stops replying
                 // (hoprnet#8595). Both knobs stay at upstream's defaults: `1.0` is "as judged", and
                 // `4` is how many races are remembered when judging a relayer. Named rather than
