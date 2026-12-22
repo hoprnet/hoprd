@@ -350,6 +350,9 @@ fn default_pix_max_ssas_per_request() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct UserIncomingSessionPixConfig {
     /// Reject incoming Sessions that do not opt into PIX.
+    ///
+    /// Off by default, so a production Exit must enable it: otherwise a Session without PIX is
+    /// served unpaid.
     #[default(false)]
     #[serde(default)]
     pub enforce_pix: bool,
@@ -435,8 +438,10 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_max_recovery_time())]
     #[serde(default = "default_pix_max_recovery_time", with = "humantime_serde")]
     pub max_recovery_time: Duration,
-    /// Packets the Exit will serve without a single PIX share coming back before its egress gate
-    /// blocks, as a backstop against an Entry that consumes service and returns nothing.
+    /// Pipeline slack of the Exit's egress credit: packets its gate serves for the front cycle
+    /// beyond what the PIX shares returned so far have earned. It covers shares in flight or lost,
+    /// and SURBs without a share spent after funding, and bounds what an Entry that returns nothing
+    /// gets served.
     ///
     /// **This has to clear the Session's SURB buffer whenever that buffer is deeper than one
     /// cycle's paid surplus, and nothing validates that it does.** A PIX share is bound to a SURB
@@ -946,6 +951,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         max_failed_cycles: supervision_defaults.max_failed_cycles,
                         max_recovery_idle: supervision_defaults.max_recovery_idle,
                         max_recovery_silence: supervision_defaults.max_recovery_silence,
+                        max_shareless_surbs: supervision_defaults.max_shareless_surbs,
                         max_off_front_share_fraction: supervision_defaults
                             .max_off_front_share_fraction,
                         min_share_order_sample: supervision_defaults.min_share_order_sample,
@@ -1524,6 +1530,10 @@ path_planner:
 
         assert_eq!(supervision.max_failed_cycles, defaults.max_failed_cycles);
         assert_eq!(supervision.max_recovery_idle, defaults.max_recovery_idle);
+        assert_eq!(
+            supervision.max_shareless_surbs,
+            defaults.max_shareless_surbs
+        );
         assert_eq!(
             supervision.max_off_front_share_fraction,
             defaults.max_off_front_share_fraction
