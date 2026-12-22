@@ -358,6 +358,17 @@ pub struct CliArgs {
         env = "HOPRD_MODULE_ADDRESS"
     )]
     pub module_address: Option<String>,
+
+    #[cfg(feature = "tile-pipeline")]
+    #[arg(
+        long = "tilePipeline",
+        alias = "tile-pipeline",
+        env = "HOPRD_TILE_PIPELINE",
+        help = "Enable the tile-based packet Data Plane engine",
+        action = ArgAction::SetTrue
+    )]
+    #[serde(default)]
+    pub tile_pipeline: bool,
 }
 
 impl TryFrom<CliArgs> for HoprdConfig {
@@ -461,6 +472,15 @@ impl TryFrom<CliArgs> for HoprdConfig {
             cfg.hopr.safe_module.module_address =
                 Address::from_str(&x).with_context(|| format!("invalid module address '{x}'"))?
         };
+
+        #[cfg(feature = "tile-pipeline")]
+        if value.tile_pipeline
+            && cfg.hopr.network.pipeline_engine == hopr_lib::config::PipelineEngine::Legacy
+        {
+            cfg.hopr.network.pipeline_engine = hopr_lib::config::PipelineEngine::Tile(
+                hopr_lib::config::TilePipelineConfig::default(),
+            );
+        }
 
         // additional updates
         let home_symbol = '~';
@@ -773,5 +793,49 @@ mod tests {
                 "expected '{value}' to be rejected"
             );
         }
+    }
+
+    #[cfg(feature = "tile-pipeline")]
+    #[test]
+    fn tile_pipeline_flag_enables_tile_engine_without_overwriting_yaml_tuning() -> anyhow::Result<()>
+    {
+        use hopr_lib::config::{PipelineEngine, TilePipelineConfig};
+
+        let args = CliArgs::try_parse_from(["hoprd", "--tile-pipeline"])?;
+        let cfg = HoprdConfig::try_from(args)?;
+        assert_eq!(
+            cfg.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(TilePipelineConfig::default())
+        );
+
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            file.path(),
+            r#"
+blokli_url: http://localhost:8080
+hopr:
+  network:
+    pipeline_engine:
+      tile:
+        decode_tiles: 2
+        pin_cores: true
+"#,
+        )?;
+        let args = CliArgs::try_parse_from([
+            "hoprd",
+            "--configurationFilePath",
+            &file.path().to_string_lossy(),
+            "--tile-pipeline",
+        ])?;
+        let cfg = HoprdConfig::try_from(args)?;
+        assert_eq!(
+            cfg.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(TilePipelineConfig {
+                decode_tiles: Some(2),
+                pin_cores: true,
+                ..TilePipelineConfig::default()
+            })
+        );
+        Ok(())
     }
 }

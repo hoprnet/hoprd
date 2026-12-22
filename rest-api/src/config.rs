@@ -103,8 +103,6 @@ fn default_api_host() -> HostConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use anyhow::Context;
     use hopr_lib::exports::transport::FlowControlConfig;
 
@@ -150,14 +148,16 @@ mod tests {
         );
     }
 
-    /// The bound comes from `FlowControlConfig::robust` upstream; this pins the value hoprd
-    /// actually ships with, so a change there does not silently alter node behaviour.
+    /// The retry and persist-probe bounds come from `FlowControlConfig::robust` upstream; this
+    /// pins the values hoprd actually ships with, so a change there does not silently alter node
+    /// behaviour.
     #[test]
-    fn robust_profile_should_bound_frame_age_at_two_seconds() -> anyhow::Result<()> {
+    fn robust_profile_should_carry_upstream_tail_tolerance_bounds() -> anyhow::Result<()> {
         let config = SessionFlowControl::Robust
             .to_config()
             .context("robust profile should carry a flow-control config")?;
-        assert_eq!(config.max_frame_age, Some(Duration::from_secs(2)));
+        assert_eq!(config.persist_stall_parks, 8);
+        assert_eq!(config.frame_retries, 8);
         Ok(())
     }
 
@@ -166,13 +166,14 @@ mod tests {
     /// `SessionClientRequest::into_protocol_session_config` receives as its fallback. Asserting
     /// on `Robust` in isolation would not catch the default being changed out from under it.
     #[test]
-    fn node_default_profile_should_be_robust_and_carry_its_bound() -> anyhow::Result<()> {
+    fn node_default_profile_should_be_robust_and_carry_its_bounds() -> anyhow::Result<()> {
         assert_eq!(SessionFlowControl::Robust, SessionFlowControl::default());
 
         let config = SessionFlowControl::default()
             .to_config()
             .context("the node default must carry a flow-control config")?;
-        assert_eq!(config.max_frame_age, Some(Duration::from_secs(2)));
+        assert_eq!(config.persist_stall_parks, 8);
+        assert_eq!(config.frame_retries, 8);
         Ok(())
     }
 }

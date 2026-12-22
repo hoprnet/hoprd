@@ -3,18 +3,18 @@ use std::{net::IpAddr, time::Duration};
 use hopr_lib::{
     api::types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
     config::{
-        HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig, ProbeConfig,
-        SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
+        HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig,
+        PacketPipelineConfig, PipelineEngine, ProbeConfig, SafeModule, SessionGlobalConfig,
+        TransportConfig, looks_like_domain,
     },
     exports::transport::{
         HoprProtocolConfig, TagAllocatorConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
         output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
-        protocol::PacketPipelineConfig,
         session::{IncomingSessionPixConfig, PixFillConfig, SupervisorConfig},
     },
-    mixer::{MixerType, UniformConfig},
+    mixer::{MixerType, PoissonConfig, UniformConfig},
 };
 use hopr_session_server_forwarder::config::SessionIpForwardingConfig;
 use hoprd_api::config::{Api, Auth};
@@ -174,33 +174,40 @@ fn default_outgoing_ticket_winning_prob() -> Option<f64> {
         .map(|p| p.as_f64())
 }
 
-/// hoprd only ever exposes the uniform-delay engine's knobs (`min_delay`, `delay_range`), never
-/// `hopr_lib`'s Poisson tuning, so this builds `MixerType::Uniform` explicitly rather than relying
-/// on `MixerConfig::default()`'s own engine choice.
+/// Builds the default mixer configuration from environment variables or defaults.
+///
+/// Defaults to the Poisson timing-wheel engine (`MixerType::Poisson(PoissonConfig::default())`),
+/// which also enables the fused `MixTile` and `PerPeerEgressTile` path when `pipeline_engine` is
+/// `tile`. If either legacy uniform env var (`HOPR_INTERNAL_MIXER_MINIMUM_DELAY_IN_MS` or
+/// `HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS`) is explicitly set, selects `MixerType::Uniform`.
 fn build_mixer_cfg_from_env() -> MixerConfig {
-    let defaults = UniformConfig::default();
-    let min_delay = std::env::var("HOPR_INTERNAL_MIXER_MINIMUM_DELAY_IN_MS")
+    let min_delay_env = std::env::var("HOPR_INTERNAL_MIXER_MINIMUM_DELAY_IN_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(defaults.min_delay);
-    let delay_range = std::env::var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS")
+        .map(Duration::from_millis);
+    let delay_range_env = std::env::var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(defaults.delay_range);
+        .map(Duration::from_millis);
     let capacity = std::env::var("HOPR_INTERNAL_MIXER_CAPACITY")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&c| c > 0)
         .unwrap_or(MixerConfig::default().capacity);
 
+    let mixer_type = if min_delay_env.is_some() || delay_range_env.is_some() {
+        let defaults = UniformConfig::default();
+        MixerType::Uniform(UniformConfig {
+            min_delay: min_delay_env.unwrap_or(defaults.min_delay),
+            delay_range: delay_range_env.unwrap_or(defaults.delay_range),
+        })
+    } else {
+        MixerType::Poisson(PoissonConfig::default())
+    };
+
     MixerConfig {
         capacity,
-        mixer_type: MixerType::Uniform(UniformConfig {
-            min_delay,
-            delay_range,
-        }),
+        mixer_type,
     }
 }
 
@@ -229,9 +236,8 @@ impl Default for LegacyMixerConfig {
     }
 }
 
-/// The current `{ capacity, mixer_type }` shape with `mixer_type` optional. Upstream's serde default
-/// for an absent `mixer_type` is Poisson, so [`deserialize_mixer_config`] fills in the uniform
-/// engine instead.
+/// The current `{ capacity, mixer_type }` shape with `mixer_type` optional. An absent
+/// `mixer_type` defaults to `MixerType::Poisson(PoissonConfig::default())`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CurrentMixerConfig {
@@ -241,8 +247,8 @@ struct CurrentMixerConfig {
 
 /// Accepts either the current `{ capacity, mixer_type }` mixer shape or the pre-#8569 flat
 /// `{ min_delay, delay_range, capacity }` shape, so an existing node's saved config.yaml keeps
-/// loading across the upstream mixer-engine refactor. Legacy configs always map onto the uniform
-/// engine, matching their pre-refactor (and only ever) behavior.
+/// loading across the upstream mixer-engine refactor. Legacy flat configs still map onto the
+/// uniform engine; current configs without `mixer_type` default to the Poisson engine.
 fn deserialize_mixer_config<'de, D>(deserializer: D) -> Result<MixerConfig, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -259,7 +265,7 @@ where
             capacity: cfg.capacity,
             mixer_type: cfg
                 .mixer_type
-                .unwrap_or_else(|| MixerType::Uniform(UniformConfig::default())),
+                .unwrap_or_else(|| MixerType::Poisson(PoissonConfig::default())),
         },
         MixerConfigCompat::Legacy(legacy) => MixerConfig {
             capacity: legacy.capacity,
@@ -269,6 +275,17 @@ where
             }),
         },
     })
+}
+
+fn default_pipeline_engine() -> PipelineEngine {
+    #[cfg(feature = "tile-pipeline")]
+    {
+        PipelineEngine::Tile(hopr_lib::config::TilePipelineConfig::default())
+    }
+    #[cfg(not(feature = "tile-pipeline"))]
+    {
+        PipelineEngine::Legacy
+    }
 }
 
 /// User-facing PIX global configuration (wraps upstream [`PixGlobalConfig`] which has `serde(skip)`).
@@ -758,6 +775,11 @@ pub struct UserHoprNetworkConfig {
     /// PIX configuration for incoming sessions (Exit node).
     #[serde(default)]
     pub incoming_session_pix: UserIncomingSessionPixConfig,
+    /// Packet pipeline execution engine (`tile` by default when built with the `tile-pipeline`
+    /// Cargo feature, or `legacy`).
+    #[default(default_pipeline_engine())]
+    #[serde(default = "default_pipeline_engine")]
+    pub pipeline_engine: PipelineEngine,
 }
 
 /// Subset of the [`HoprLibConfig`] that is tuned to be user-facing and more user-friendly.
@@ -885,6 +907,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         // it and only holds up every other packet this node originates, since
                         // routing resolution preserves submission order.
                         surb_resolution_wait: Some(Duration::from_secs(1)),
+                        engine: value.network.pipeline_engine,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -956,6 +979,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                             .ssa_request_resend_interval,
                         max_opening_ssa_request_resends: supervision_defaults
                             .max_opening_ssa_request_resends,
+                        max_shareless_surbs: supervision_defaults.max_shareless_surbs,
                         // Four of the seven are hoprd dials: whether the Exit fills at all, the
                         // ceiling on what it originates for itself, whether a close mid-cycle
                         // drains or tears down, and where in `max_recovery_time` fill aims to be
@@ -1119,6 +1143,19 @@ pub struct HoprdConfig {
 }
 
 impl HoprdConfig {
+    /// Returns `true` when the tile Data Plane engine is selected.
+    #[must_use]
+    pub fn uses_tile_pipeline(&self) -> bool {
+        #[cfg(feature = "tile-pipeline")]
+        {
+            matches!(self.hopr.network.pipeline_engine, PipelineEngine::Tile(_))
+        }
+        #[cfg(not(feature = "tile-pipeline"))]
+        {
+            false
+        }
+    }
+
     pub fn as_redacted(&self) -> Self {
         let mut ret = self.clone();
         // redacting sensitive information
@@ -2130,13 +2167,12 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         Ok(())
     }
 
-    /// Pulls the uniform engine's `delay_range` out of a `MixerConfig`; panics on `Poisson`, since
-    /// hoprd only ever builds the uniform engine (see `build_mixer_cfg_from_env`).
+    /// Pulls the uniform engine's `delay_range` out of a `MixerConfig`; panics on `Poisson`.
     fn uniform_delay_range(cfg: &hopr_lib::config::MixerConfig) -> Duration {
         match cfg.mixer_type {
             MixerType::Uniform(uniform) => uniform.delay_range,
             #[allow(unreachable_patterns)]
-            _ => panic!("hoprd's mixer config must select the Uniform engine"),
+            _ => panic!("expected Uniform mixer engine"),
         }
     }
 
@@ -2189,15 +2225,15 @@ min_incoming_ticket_price: "0.06 wxHOPR"
         Ok(())
     }
 
-    /// Upstream defaults an absent `mixer_type` to Poisson; hoprd must keep the uniform engine.
+    /// An absent `mixer_type` defaults to Poisson so the fused `MixTile` path activates with tile.
     #[test]
-    fn mixer_section_without_mixer_type_selects_uniform() -> anyhow::Result<()> {
+    fn mixer_section_without_mixer_type_selects_poisson() -> anyhow::Result<()> {
         let cfg: UserHoprNetworkConfig = serde_saphyr::from_str("mixer:\n  capacity: 5000\n")?;
 
         assert_eq!(cfg.mixer.capacity, 5_000);
         assert_eq!(
             cfg.mixer.mixer_type,
-            MixerType::Uniform(UniformConfig::default())
+            MixerType::Poisson(PoissonConfig::default())
         );
 
         Ok(())
@@ -2226,14 +2262,14 @@ min_incoming_ticket_price: "0.06 wxHOPR"
     fn mixer_env_var_fallback_is_read() {
         use std::time::Duration;
 
-        // Baseline: no env vars → compiled-in defaults.
+        // Baseline: no env vars → Poisson default.
         let base = build_mixer_cfg_from_env();
         assert_eq!(
-            uniform_delay_range(&base),
-            UniformConfig::default().delay_range
+            base.mixer_type,
+            MixerType::Poisson(PoissonConfig::default())
         );
 
-        // With env var set → value is picked up.
+        // With legacy uniform env var set → Uniform engine is selected with that range.
         unsafe { std::env::set_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS", "42") };
         let with_env = build_mixer_cfg_from_env();
         unsafe { std::env::remove_var("HOPR_INTERNAL_MIXER_DELAY_RANGE_IN_MS") };
@@ -2247,5 +2283,105 @@ min_incoming_ticket_price: "0.06 wxHOPR"
             uniform_delay_range(&default_net.mixer),
             Duration::from_millis(7)
         );
+    }
+
+    #[test]
+    fn pipeline_engine_defaults_match_feature_and_legacy_override_works() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+        #[cfg(feature = "tile-pipeline")]
+        {
+            let expected = PipelineEngine::Tile(hopr_lib::config::TilePipelineConfig::default());
+            assert_eq!(cfg.hopr.network.pipeline_engine, expected);
+            assert!(cfg.uses_tile_pipeline());
+            let lib_cfg = HoprLibConfig::from(cfg.hopr);
+            assert_eq!(lib_cfg.protocol.packet.pipeline.engine, expected);
+            assert_eq!(
+                lib_cfg.protocol.mixer.mixer_type,
+                MixerType::Poisson(PoissonConfig::default())
+            );
+            assert!(lib_cfg.protocol.transit_latency.is_none());
+        }
+        #[cfg(not(feature = "tile-pipeline"))]
+        {
+            assert_eq!(cfg.hopr.network.pipeline_engine, PipelineEngine::Legacy);
+            assert!(!cfg.uses_tile_pipeline());
+            let lib_cfg = HoprLibConfig::from(cfg.hopr);
+            assert_eq!(
+                lib_cfg.protocol.packet.pipeline.engine,
+                PipelineEngine::Legacy
+            );
+        }
+
+        let explicit_legacy: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nhopr:\n  network:\n    pipeline_engine: legacy\n",
+        )?;
+        assert_eq!(
+            explicit_legacy.hopr.network.pipeline_engine,
+            PipelineEngine::Legacy
+        );
+        assert!(!explicit_legacy.uses_tile_pipeline());
+        Ok(())
+    }
+
+    #[cfg(feature = "tile-pipeline")]
+    #[test]
+    fn tile_pipeline_engine_config_parses_validates_and_forwards_to_hopr_lib() -> anyhow::Result<()>
+    {
+        use hopr_lib::config::{TileMemoryProfile, TilePipelineConfig};
+
+        let bare: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nhopr:\n  network:\n    pipeline_engine: tile\n",
+        )?;
+        assert!(bare.uses_tile_pipeline());
+        assert_eq!(
+            bare.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(TilePipelineConfig::default())
+        );
+
+        let detailed: HoprdConfig = serde_saphyr::from_str(
+            r#"
+blokli_url: http://localhost:8080
+hopr:
+  network:
+    pipeline_engine:
+      tile:
+        memory_profile: high_throughput
+        decode_tiles: 3
+        encode_tiles: 1
+        pin_cores: true
+        per_peer_egress_capacity: 512
+"#,
+        )?;
+        let expected = TilePipelineConfig {
+            decode_tiles: Some(3),
+            encode_tiles: Some(1),
+            memory_profile: TileMemoryProfile::HighThroughput,
+            pin_cores: true,
+            per_peer_egress_capacity: Some(512),
+        };
+        assert!(detailed.uses_tile_pipeline());
+        assert_eq!(
+            detailed.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(expected)
+        );
+        let lib_cfg = HoprLibConfig::from(detailed.hopr.clone());
+        assert_eq!(
+            lib_cfg.protocol.packet.pipeline.engine,
+            PipelineEngine::Tile(expected)
+        );
+        assert!(detailed.hopr.validate().is_ok());
+
+        let invalid: HoprdConfig = serde_saphyr::from_str(
+            r#"
+blokli_url: http://localhost:8080
+hopr:
+  network:
+    pipeline_engine:
+      tile:
+        decode_tiles: 0
+"#,
+        )?;
+        assert!(invalid.hopr.validate().is_err());
+        Ok(())
     }
 }
