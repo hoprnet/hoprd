@@ -19,6 +19,7 @@ default = [
   "allocator-jemalloc",
   "session-server",
   "state-dump",
+  "tile-pipeline",
 ] # uses tokio by default because of axum
 runtime-tokio = [
   "dep:tokio",
