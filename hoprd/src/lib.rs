@@ -112,7 +112,10 @@ pub async fn main_inner(cfg: HoprdConfig, hopr_keys: HoprKeys) -> anyhow::Result
     );
 
     // Create the node instance
-    tracing::info!("creating the HOPRd node instance from hopr-lib");
+    tracing::info!(
+        pipeline_engine = ?hopr_lib_cfg.protocol.packet.pipeline.engine,
+        "creating the HOPRd node instance from hopr-lib"
+    );
 
     let mut processes = AbortableList::<HoprdProcess>::default();
 

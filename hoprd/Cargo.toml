@@ -72,6 +72,7 @@ transport-quic = [
   "hopr-lib/transport-announce-quic",
 ]
 capture = ["hopr-lib/capture"]
+tile-pipeline = ["hopr-lib/tile-pipeline"]
 # To use profiling:
 # 1. Set RUSTFLAGS="--cfg tokio_unstable" before building
 # 2. Enable the 'prof' feature: cargo build --feature prof

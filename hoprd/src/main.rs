@@ -137,7 +137,17 @@ fn main() -> ExitCode {
             .collect(),
     };
 
-    hopr_lib::prepare_tokio_runtime(num_cpu_threads, num_io_threads, thread_stack_size)
+    #[cfg(feature = "tile-pipeline")]
+    let runtime = if cfg.uses_tile_pipeline() {
+        hopr_lib::prepare_tokio_runtime_for_tile(num_cpu_threads, num_io_threads, thread_stack_size)
+    } else {
+        hopr_lib::prepare_tokio_runtime(num_cpu_threads, num_io_threads, thread_stack_size)
+    };
+    #[cfg(not(feature = "tile-pipeline"))]
+    let runtime =
+        hopr_lib::prepare_tokio_runtime(num_cpu_threads, num_io_threads, thread_stack_size);
+
+    runtime
         .and_then(|runtime| {
             runtime.block_on(async move {
                 use hoprd::main_inner;

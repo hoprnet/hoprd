@@ -3,15 +3,15 @@ use std::{net::IpAddr, time::Duration};
 use hopr_lib::{
     api::types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
     config::{
-        HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig, ProbeConfig,
-        SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
+        HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig,
+        PacketPipelineConfig, PipelineEngine, ProbeConfig, SafeModule, SessionGlobalConfig,
+        TransportConfig, looks_like_domain,
     },
     exports::transport::{
         HoprProtocolConfig, TagAllocatorConfig,
         config::{HoprCodecConfig, PixGlobalConfig},
         output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
-        protocol::PacketPipelineConfig,
         session::{IncomingSessionPixConfig, PixFillConfig, SupervisorConfig},
     },
     mixer::{MixerType, UniformConfig},
@@ -758,6 +758,10 @@ pub struct UserHoprNetworkConfig {
     /// PIX configuration for incoming sessions (Exit node).
     #[serde(default)]
     pub incoming_session_pix: UserIncomingSessionPixConfig,
+    /// Packet pipeline execution engine (`legacy` by default, or `tile` when built with the
+    /// `tile-pipeline` Cargo feature).
+    #[serde(default)]
+    pub pipeline_engine: PipelineEngine,
 }
 
 /// Subset of the [`HoprLibConfig`] that is tuned to be user-facing and more user-friendly.
@@ -885,6 +889,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                         // it and only holds up every other packet this node originates, since
                         // routing resolution preserves submission order.
                         surb_resolution_wait: Some(Duration::from_secs(1)),
+                        engine: value.network.pipeline_engine,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -956,6 +961,7 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                             .ssa_request_resend_interval,
                         max_opening_ssa_request_resends: supervision_defaults
                             .max_opening_ssa_request_resends,
+                        max_shareless_surbs: supervision_defaults.max_shareless_surbs,
                         // Four of the seven are hoprd dials: whether the Exit fills at all, the
                         // ceiling on what it originates for itself, whether a close mid-cycle
                         // drains or tears down, and where in `max_recovery_time` fill aims to be
@@ -1119,6 +1125,19 @@ pub struct HoprdConfig {
 }
 
 impl HoprdConfig {
+    /// Returns `true` when the tile Data Plane engine is selected.
+    #[must_use]
+    pub fn uses_tile_pipeline(&self) -> bool {
+        #[cfg(feature = "tile-pipeline")]
+        {
+            matches!(self.hopr.network.pipeline_engine, PipelineEngine::Tile(_))
+        }
+        #[cfg(not(feature = "tile-pipeline"))]
+        {
+            false
+        }
+    }
+
     pub fn as_redacted(&self) -> Self {
         let mut ret = self.clone();
         // redacting sensitive information
@@ -2247,5 +2266,80 @@ min_incoming_ticket_price: "0.06 wxHOPR"
             uniform_delay_range(&default_net.mixer),
             Duration::from_millis(7)
         );
+    }
+
+    #[test]
+    fn pipeline_engine_defaults_to_legacy_when_omitted() -> anyhow::Result<()> {
+        let cfg: HoprdConfig = serde_saphyr::from_str("blokli_url: http://localhost:8080\n")?;
+        assert_eq!(cfg.hopr.network.pipeline_engine, PipelineEngine::Legacy);
+        assert!(!cfg.uses_tile_pipeline());
+        let lib_cfg = HoprLibConfig::from(cfg.hopr);
+        assert_eq!(
+            lib_cfg.protocol.packet.pipeline.engine,
+            PipelineEngine::Legacy
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "tile-pipeline")]
+    #[test]
+    fn tile_pipeline_engine_config_parses_validates_and_forwards_to_hopr_lib() -> anyhow::Result<()>
+    {
+        use hopr_lib::config::{TileMemoryProfile, TilePipelineConfig};
+
+        let bare: HoprdConfig = serde_saphyr::from_str(
+            "blokli_url: http://localhost:8080\nhopr:\n  network:\n    pipeline_engine: tile\n",
+        )?;
+        assert!(bare.uses_tile_pipeline());
+        assert_eq!(
+            bare.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(TilePipelineConfig::default())
+        );
+
+        let detailed: HoprdConfig = serde_saphyr::from_str(
+            r#"
+blokli_url: http://localhost:8080
+hopr:
+  network:
+    pipeline_engine:
+      tile:
+        memory_profile: high_throughput
+        decode_tiles: 3
+        encode_tiles: 1
+        pin_cores: true
+        per_peer_egress_capacity: 512
+"#,
+        )?;
+        let expected = TilePipelineConfig {
+            decode_tiles: Some(3),
+            encode_tiles: Some(1),
+            memory_profile: TileMemoryProfile::HighThroughput,
+            pin_cores: true,
+            per_peer_egress_capacity: Some(512),
+        };
+        assert!(detailed.uses_tile_pipeline());
+        assert_eq!(
+            detailed.hopr.network.pipeline_engine,
+            PipelineEngine::Tile(expected)
+        );
+        let lib_cfg = HoprLibConfig::from(detailed.hopr.clone());
+        assert_eq!(
+            lib_cfg.protocol.packet.pipeline.engine,
+            PipelineEngine::Tile(expected)
+        );
+        assert!(detailed.hopr.validate().is_ok());
+
+        let invalid: HoprdConfig = serde_saphyr::from_str(
+            r#"
+blokli_url: http://localhost:8080
+hopr:
+  network:
+    pipeline_engine:
+      tile:
+        decode_tiles: 0
+"#,
+        )?;
+        assert!(invalid.hopr.validate().is_err());
+        Ok(())
     }
 }
