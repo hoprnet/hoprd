@@ -5,7 +5,7 @@ services:
     container_name: hoprd-blokli-anvil
     platform: linux/amd64
     # Pinned by digest; keep in sync with CHAIN_IMAGE in .github/workflows/pr.yaml.
-    image: europe-west3-docker.pkg.dev/hoprassociation/docker-images/bloklid-anvil@sha256:9b309f909b9d6fc57952bb199be78fa0ba4240acab983096865e91571bf18157
+    image: europe-west3-docker.pkg.dev/hoprassociation/docker-images/bloklid-anvil@sha256:0824362a4f04ee87f6b2f5fc5832f26d2a98e21f693dd16b73b0cc58854952c5
     ports:
       - "8080:8080"
     healthcheck:
