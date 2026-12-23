@@ -51,9 +51,9 @@ pub struct Api {
     /// Flow-control (AIMD send-window) profile applied to reliable sessions this node initiates
     /// as a client through the session API (`off` | `clean` | `robust`).
     ///
-    /// Applies only to sessions with `Segmentation` and `RetransmissionAck` capabilities (TCP
-    /// sessions by default). Stateless and NACK-only sessions, such as default UDP sessions, stay
-    /// unpaced.
+    /// Applies only to sessions with `Segmentation` and either `Retransmission` or
+    /// `RetransmissionAckOnly` (TCP sessions by default). Stateless and NACK-only sessions, such as
+    /// default UDP sessions, stay unpaced.
     ///
     /// Flow control runs on the entry (sending) side: relays and exit nodes never run it, so this
     /// setting has no effect on nodes used only for relaying or exiting. Default is `robust`, the

@@ -267,11 +267,11 @@ pub(crate) struct SessionClientRequest {
     pub max_client_sessions: Option<usize>,
     /// Flow-control (AIMD send-window) profile for reliable sessions: `off` | `clean` | `robust`.
     ///
-    /// Flow control paces the entry (sending) side of reliable sessions (`Segmentation` and
-    /// `RetransmissionAck`, TCP sessions by default). When omitted on a reliable session, the node
-    /// uses `api.session_flow_control`. Stateless and NACK-only sessions (such as default UDP
-    /// sessions) leave flow control disabled. Requesting `clean` or `robust` on those sessions
-    /// returns an error.
+    /// Flow control paces the entry (sending) side of reliable sessions (`Segmentation` with
+    /// `Retransmission` or `RetransmissionAckOnly`, TCP sessions by default). When omitted on a
+    /// reliable session, the node uses `api.session_flow_control`. Stateless and NACK-only
+    /// sessions (such as default UDP sessions) leave flow control disabled. Requesting `clean` or
+    /// `robust` on those sessions returns an error.
     #[serde(default)]
     pub flow_control: Option<crate::config::SessionFlowControl>,
 }
@@ -318,7 +318,7 @@ fn resolve_session_flow_control(
         Some(crate::config::SessionFlowControl::Clean | crate::config::SessionFlowControl::Robust)
     ) {
         Err(ApiErrorStatus::InvalidInputDetail(
-            "flow_control requires Segmentation and RetransmissionAck capabilities and cannot be enabled on stateless or NACK-only sessions"
+            "flow_control requires Segmentation with Retransmission or RetransmissionAckOnly and cannot be enabled on stateless or NACK-only sessions"
                 .into(),
         ))
     } else {
