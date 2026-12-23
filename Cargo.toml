@@ -15,8 +15,8 @@ hoprd = { path = "hoprd", default-features = false }
 hoprd-api = { path = "rest-api", default-features = false }
 hoprd-api-client = { path = "rest-api-client" }
 
-hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "f4c0fc1a2e5731cb5858bfd35c9c741ade957a92", default-features = false }
-hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "f4c0fc1a2e5731cb5858bfd35c9c741ade957a92", default-features = false }
+hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "d83aa28ff902a3770ddb955fe1ba6a0305be4042", default-features = false }
+hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "d83aa28ff902a3770ddb955fe1ba6a0305be4042", default-features = false }
 
 # crates.io HOPR deps
 hopr-api = { version = "=8.0.0" }
@@ -25,7 +25,7 @@ hopr-ct-full-network = { version = "0.17.0", default-features = false }
 hopr-network-graph = { version = "0.18.0", default-features = false }
 hopr-session-server-forwarder = { version = "0.10.0", default-features = false }
 # Until the release that contains hoprnet/hopr-strategy#215.
-hopr-strategy = { git = "https://github.com/hoprnet/hopr-strategy", rev = "308222f3952282861752a91303300ee739c7b386", default-features = false }
+hopr-strategy = { git = "https://github.com/hoprnet/hopr-strategy", rev = "0fde0f3ee94133bb820c65696cdd0fee68913a2c", default-features = false }
 hopr-ticket-manager = { version = "0.13.0", default-features = false, features = [
   "redb",
   "cli",
