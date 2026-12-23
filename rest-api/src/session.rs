@@ -274,6 +274,13 @@ pub(crate) struct SessionClientRequest {
     /// `robust` on those sessions returns an error.
     #[serde(default)]
     pub flow_control: Option<crate::config::SessionFlowControl>,
+    /// The PIX deposit pool to settle this Session in, by its id in the network's pool registry.
+    ///
+    /// Only read for a Session with the `UsePIX` capability. The Exit refuses a pool it does not
+    /// serve. When omitted, the original pool (id 0) is used. Not related to `sessionPool`.
+    #[serde(default)]
+    #[schema(value_type = Option<u8>)]
+    pub pix_pool: Option<hopr_lib::api::node::PixPoolId>,
 }
 
 fn session_config_error_response(err: ApiErrorStatus) -> (StatusCode, ApiErrorStatus) {
@@ -368,6 +375,7 @@ impl SessionClientRequest {
                 .into(),
                 flow_control,
                 max_frame_age,
+                pix_pool: self.pix_pool.unwrap_or_default(),
                 ..Default::default()
             },
         ))
@@ -1326,6 +1334,7 @@ mod tests {
             session_pool: None,
             max_client_sessions: None,
             flow_control: per_request,
+            pix_pool: None,
         };
 
         let resolve = async |per_request| -> anyhow::Result<_> {
@@ -1376,6 +1385,7 @@ mod tests {
                 session_pool: None,
                 max_client_sessions: None,
                 flow_control: per_request,
+                pix_pool: None,
             };
 
         // Default UDP capabilities (Segmentation only) leave flow_control disabled even when the
@@ -1479,6 +1489,41 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
         let body: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(body.as_array().unwrap().len(), 0);
+        Ok(())
+    }
+
+    /// The pool of a PIX Session is the Entry's choice: the request's `pixPool` has to reach the
+    /// Session configuration, and a request without one asks for the original pool.
+    #[tokio::test]
+    async fn the_requested_pix_pool_reaches_the_session_configuration() -> anyhow::Result<()> {
+        use hopr_lib::api::node::PixPoolId;
+
+        use crate::config::SessionFlowControl;
+
+        let resolve = async |body: serde_json::Value| -> anyhow::Result<_> {
+            let request: SessionClientRequest = serde_json::from_value(body)?;
+            let (_, _, cfg) = request
+                .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            Ok(cfg.pix_pool)
+        };
+        let body = |pix_pool: Option<u8>| {
+            let mut body = serde_json::json!({
+                "destination": "0x1B482420Afa04aeC1Ef0e4a00C18451E84466c75",
+                "forwardPath": { "Hops": 1 },
+                "returnPath": { "Hops": 1 },
+                "target": { "Plain": "127.0.0.1:8080" },
+                "capabilities": ["UsePIX"],
+            });
+            if let Some(pool) = pix_pool {
+                body["pixPool"] = pool.into();
+            }
+            body
+        };
+
+        assert_eq!(resolve(body(Some(7))).await?, PixPoolId::new(7));
+        assert_eq!(resolve(body(None)).await?, PixPoolId::ORIGINAL);
         Ok(())
     }
 

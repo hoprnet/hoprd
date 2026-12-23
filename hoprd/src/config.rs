@@ -1,7 +1,10 @@
 use std::{net::IpAddr, time::Duration};
 
 use hopr_lib::{
-    api::types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
+    api::{
+        node::PixPoolId,
+        types::{internal::tickets::WinningProbability, primitive::prelude::HoprBalance},
+    },
     config::{
         HoprLibConfig, HoprPacketPipelineConfig, HostConfig, HostType, MixerConfig, ProbeConfig,
         SafeModule, SessionGlobalConfig, TransportConfig, looks_like_domain,
@@ -12,7 +15,9 @@ use hopr_lib::{
         output_priority::OutputPriorityConfig,
         path::PathPlannerConfig,
         protocol::PacketPipelineConfig,
-        session::{IncomingSessionPixConfig, PixFillConfig, SupervisorConfig},
+        session::{
+            IncomingPixPoolConfig, IncomingSessionPixConfig, PixFillConfig, SupervisorConfig,
+        },
     },
     mixer::{MixerType, UniformConfig},
 };
@@ -598,6 +603,73 @@ pub struct UserIncomingSessionPixConfig {
     #[default(default_pix_fill_finish_fraction())]
     #[serde(default = "default_pix_fill_finish_fraction")]
     pub fill_finish_fraction: f64,
+    /// The PIX deposit pools this node serves as an Exit, by their id in the network's pool
+    /// registry. A Session that offers any other pool is refused.
+    ///
+    /// Once the node runs any `Pix` strategy, every pool listed needs a `Pix` stanza whose pool has
+    /// the same `pool_id`; the node refuses to start otherwise.
+    ///
+    /// Default is the original pool alone, id 0, on the node-wide terms.
+    #[default(default_pix_pools())]
+    #[serde(default = "default_pix_pools")]
+    pub pools: Vec<UserIncomingPixPoolConfig>,
+}
+
+/// One deposit pool this node serves as an Exit, and what it narrows for that pool's Sessions.
+///
+/// ```yaml
+/// incoming_session_pix:
+///   pools:
+///     - id: 0
+///     - id: 7
+///       quota_range_max: 268435456
+///       ssas_per_request: 1
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserIncomingPixPoolConfig {
+    /// The pool's id in the network's pool registry; 0 is the original pool.
+    pub id: PixPoolId,
+    /// Lower bound of the quota this pool accepts, at least the node-wide `quota_range_min`.
+    /// Default is the node-wide bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_range_min: Option<u64>,
+    /// Upper bound of the quota this pool accepts, at most the node-wide `quota_range_max`.
+    /// Default is the node-wide bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_range_max: Option<u64>,
+    /// SSAs asked for in one request in this pool, at most the node-wide `ssas_per_request`.
+    /// Default is the node-wide value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssas_per_request: Option<usize>,
+}
+
+impl UserIncomingPixPoolConfig {
+    /// The upstream form, with an unset bound of the quota range taken from the node-wide one.
+    fn to_upstream(&self, node_wide: &std::ops::RangeInclusive<u64>) -> IncomingPixPoolConfig {
+        let mut pool = IncomingPixPoolConfig::new(self.id);
+        if self.quota_range_min.is_some() || self.quota_range_max.is_some() {
+            pool.quota_range = Some(
+                self.quota_range_min.unwrap_or(*node_wide.start())
+                    ..=self.quota_range_max.unwrap_or(*node_wide.end()),
+            );
+        }
+        pool.ssas_per_request = self.ssas_per_request;
+        pool
+    }
+}
+
+fn default_pix_pools() -> Vec<UserIncomingPixPoolConfig> {
+    IncomingSessionPixConfig::default()
+        .pools
+        .into_iter()
+        .map(|pool| UserIncomingPixPoolConfig {
+            id: pool.id,
+            quota_range_min: pool.quota_range.as_ref().map(|range| *range.start()),
+            quota_range_max: pool.quota_range.as_ref().map(|range| *range.end()),
+            ssas_per_request: pool.ssas_per_request,
+        })
+        .collect()
 }
 
 // Every default below is read from upstream rather than restated, and the `#[default]` attributes
@@ -922,6 +994,18 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                     enforce_pix: value.network.incoming_session_pix.enforce_pix,
                     quota_range: value.network.incoming_session_pix.quota_range_min
                         ..=value.network.incoming_session_pix.quota_range_max,
+                    pools: value
+                        .network
+                        .incoming_session_pix
+                        .pools
+                        .iter()
+                        .map(|pool| {
+                            pool.to_upstream(
+                                &(value.network.incoming_session_pix.quota_range_min
+                                    ..=value.network.incoming_session_pix.quota_range_max),
+                            )
+                        })
+                        .collect(),
                     max_live_cycle_bytes: value.network.incoming_session_pix.max_live_cycle_bytes,
                     resume_window: value.network.incoming_session_pix.resume_window,
                     supervision: SupervisorConfig {
@@ -997,6 +1081,10 @@ impl From<UserHoprLibConfig> for HoprLibConfig {
                 // is folded into the network graph, not a knob hoprd exposes. Taken from upstream's
                 // default rather than restated, so the number lives in one place.
                 surb_flush_interval: HoprProtocolConfig::default().surb_flush_interval,
+                // How often the transport rechecks the graph for SURB-starved peers and confirms
+                // them with a loopback (hoprnet#8885). Upstream's default, as the intervals above.
+                surb_collapse_recheck_interval: HoprProtocolConfig::default()
+                    .surb_collapse_recheck_interval,
                 // Relayer health is the path planner's mitigation for a relayer that stops replying
                 // (hoprnet#8595). Both knobs stay at upstream's defaults: `1.0` is "as judged", and
                 // `4` is how many races are remembered when judging a relayer. Named rather than
@@ -1051,6 +1139,21 @@ impl Validate for UserHoprLibConfig {
     }
 }
 
+/// The `Pix` strategies have to cover the pools the Exit serves; see
+/// [`MultiStrategyConfig::validate_pix_pools`](crate::strategy::MultiStrategyConfig::validate_pix_pools).
+#[cfg(feature = "pix")]
+fn validate_pix_pools(cfg: &HoprdConfig) -> Result<(), ValidationError> {
+    let served: Vec<PixPoolId> = cfg
+        .hopr
+        .network
+        .incoming_session_pix
+        .pools
+        .iter()
+        .map(|pool| pool.id)
+        .collect();
+    cfg.strategy.validate_pix_pools(&served)
+}
+
 /// The main configuration object of the entire node.
 ///
 /// The configuration is composed of individual configurations of corresponding
@@ -1061,6 +1164,7 @@ impl Validate for UserHoprLibConfig {
     Debug, Serialize, Deserialize, Validate, Clone, PartialEq, smart_default::SmartDefault,
 )]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "pix", validate(schema(function = "validate_pix_pools")))]
 pub struct HoprdConfig {
     /// Configuration related to hopr-lib functionality
     #[validate(nested)]
@@ -1377,6 +1481,76 @@ mod tests {
                 window
             );
         }
+        Ok(())
+    }
+
+    /// The pools an Exit serves reach the library config, each with what it narrows; a bound a
+    /// pool leaves out is the node-wide one. Left out altogether, the node serves the original pool.
+    #[test]
+    fn the_served_pix_pools_reach_the_library_config() -> anyhow::Result<()> {
+        let default = HoprLibConfig::from(UserHoprLibConfig::default());
+        assert_eq!(
+            default.protocol.incoming_session_pix_config.pools,
+            IncomingSessionPixConfig::default().pools
+        );
+
+        let parsed: UserIncomingSessionPixConfig = serde_saphyr::from_str(
+            "quota_range_min: 1000\nquota_range_max: 9000\nssas_per_request: 3\npools:\n  - id: 0\n  - id: 7\n    \
+             quota_range_max: 5000\n    ssas_per_request: 1\n",
+        )?;
+        let mut cfg = UserHoprLibConfig::default();
+        cfg.network.incoming_session_pix = parsed;
+        let pools = HoprLibConfig::from(cfg)
+            .protocol
+            .incoming_session_pix_config
+            .pools;
+
+        assert_eq!(pools.len(), 2);
+        assert_eq!(pools[0], IncomingPixPoolConfig::new(PixPoolId::ORIGINAL));
+        assert_eq!(pools[1].id, PixPoolId::new(7));
+        assert_eq!(pools[1].quota_range, Some(1000..=5000));
+        assert_eq!(pools[1].ssas_per_request, Some(1));
+        Ok(())
+    }
+
+    /// Once a node runs `Pix` strategies, every pool it serves as an Exit needs one, and no two
+    /// strategies may run the same pool. A node without any PIX strategy is left alone.
+    #[cfg(feature = "pix")]
+    #[test]
+    fn the_pix_strategies_have_to_cover_the_served_pools() -> anyhow::Result<()> {
+        let with = |served: &[u8], strategies: &[u8]| -> anyhow::Result<HoprdConfig> {
+            let mut cfg = HoprdConfig::default();
+            cfg.hopr.network.incoming_session_pix.pools = served
+                .iter()
+                .map(|id| serde_saphyr::from_str(&format!("id: {id}\n")))
+                .collect::<Result<_, _>>()?;
+            cfg.strategy = serde_saphyr::from_str(&format!(
+                "strategies: [{}]\n",
+                strategies
+                    .iter()
+                    .map(|id| format!("{{ Pix: {{ pool: {{ pool_id: {id} }} }} }}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            Ok(cfg)
+        };
+
+        assert!(
+            validate_pix_pools(&with(&[0], &[])?).is_ok(),
+            "no PIX strategy at all"
+        );
+        assert!(validate_pix_pools(&with(&[0, 7], &[0, 7])?).is_ok());
+        assert!(
+            validate_pix_pools(&with(&[0], &[0, 7])?).is_ok(),
+            "an Entry may use more pools"
+        );
+
+        let uncovered =
+            validate_pix_pools(&with(&[0, 7], &[0])?).expect_err("pool 7 has no strategy");
+        assert_eq!(uncovered.code, "pix_pool_without_strategy");
+        let repeated =
+            validate_pix_pools(&with(&[0], &[0, 0])?).expect_err("pool 0 has two strategies");
+        assert_eq!(repeated.code, "pix_pool_repeated");
         Ok(())
     }
 
