@@ -601,8 +601,8 @@ pub struct UserIncomingSessionPixConfig {
     /// The PIX deposit pools this node serves as an Exit, by their id in the network's pool
     /// registry. A Session that offers any other pool is refused.
     ///
-    /// Every pool listed needs a `Pix` strategy stanza whose pool has the same `pool_id`; the node
-    /// refuses to start otherwise.
+    /// Once the node runs any `Pix` strategy, every pool listed needs a `Pix` stanza whose pool has
+    /// the same `pool_id`; the node refuses to start otherwise.
     ///
     /// Default is the original pool alone, id 0, on the node-wide terms.
     #[default(default_pix_pools())]
