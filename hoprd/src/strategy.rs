@@ -353,8 +353,9 @@ impl MultiStrategyConfig {
 /// - `AutoRedeeming` *(requires `runtime-tokio` feature)*: redeems single tickets on channel close if worth at least 1
 ///   wxHOPR.
 /// - `AutoApproval` *(requires `runtime-tokio` feature)*: sets the wxHOPR allowance of the node's Safe for the
-///   Channels contract back to 1000 wxHOPR when it drops below 100 wxHOPR, so channel opening and funding
-///   do not revert.
+///   Channels contract to 3 hops × `max(50, target_open_channels)` channels × 5 tickets single-hop ticket face
+///   values when it drops below a tenth of that, so channel opening and funding do not revert. The channel count
+///   comes from the `ChannelLifecycle` strategy in the same list.
 /// - `ChannelLifecycle` *(requires `runtime-tokio` feature)*: unified strategy that automatically opens, funds,
 ///   tops up, closes, and finalizes outgoing payment channels based on peer connectivity and quality.
 ///
@@ -470,6 +471,22 @@ where
         reason = "only the plain PIX deposit pool signs with the node key"
     )
 )]
+/// Sizes the default allowance for the channel count of a ChannelLifecycle strategy in the same
+/// list, unless the allowance is fixed or the count is already set.
+#[cfg(feature = "runtime-tokio")]
+fn with_lifecycle_channels(
+    mut cfg: hopr_strategy::auto_approval::AutoApprovalStrategyConfig,
+    strategies: &[StrategyKind],
+) -> hopr_strategy::auto_approval::AutoApprovalStrategyConfig {
+    if cfg.allowance_amount.is_none() && cfg.target_open_channels.is_none() {
+        cfg.target_open_channels = strategies.iter().find_map(|s| match s {
+            StrategyKind::ChannelLifecycle(c) => Some(c.population.target_open_channels),
+            _ => None,
+        });
+    }
+    cfg
+}
+
 fn build_strategies_inner<N>(
     cfg: &MultiStrategyConfig,
     node: Arc<N>,
@@ -521,7 +538,7 @@ where
             #[cfg(feature = "runtime-tokio")]
             StrategyKind::AutoApproval(sub_cfg) => strategies.push(
                 hopr_strategy::auto_approval::AutoApprovalStrategy::new(
-                    *sub_cfg,
+                    with_lifecycle_channels(*sub_cfg, &cfg.strategies),
                     cfg.execution_interval,
                 )
                 .build(Arc::clone(&node))?,
@@ -689,6 +706,32 @@ mod tests {
             "the default strategies must include AutoApproval"
         );
         Ok(())
+    }
+
+    #[test]
+    fn auto_approval_takes_the_channel_count_of_the_lifecycle_strategy() {
+        use hopr_strategy::auto_approval::AutoApprovalStrategyConfig;
+
+        let strategies = hopr_default_strategies().strategies;
+        let filled = with_lifecycle_channels(AutoApprovalStrategyConfig::default(), &strategies);
+        assert_eq!(filled.target_open_channels, Some(30));
+
+        let set = AutoApprovalStrategyConfig {
+            target_open_channels: Some(100),
+            ..Default::default()
+        };
+        assert_eq!(with_lifecycle_channels(set, &strategies), set);
+
+        let fixed = AutoApprovalStrategyConfig {
+            min_allowance_threshold: Some(HoprBalance::new_base(10)),
+            allowance_amount: Some(HoprBalance::new_base(100)),
+            ..Default::default()
+        };
+        assert_eq!(with_lifecycle_channels(fixed, &strategies), fixed);
+        assert_eq!(
+            with_lifecycle_channels(AutoApprovalStrategyConfig::default(), &[]),
+            AutoApprovalStrategyConfig::default()
+        );
     }
 
     /// The `Pix` stanza in the form the docs promise. This is the whole point of the change:
