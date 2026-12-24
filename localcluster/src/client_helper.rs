@@ -353,6 +353,7 @@ impl HoprdApiClient {
             max_surb_upstream,
             response_buffer,
             session_pool: None,
+            pix_pool: None,
         };
         let resp = self
             .inner

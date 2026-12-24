@@ -15,22 +15,22 @@ hoprd = { path = "hoprd", default-features = false }
 hoprd-api = { path = "rest-api", default-features = false }
 hoprd-api-client = { path = "rest-api-client" }
 
-hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
-hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "e884807f21ec1415ead6bfe0ee82a87c6c66d2b9", default-features = false }
+hopr-lib = { git = "https://github.com/hoprnet/hoprnet", rev = "d83aa28ff902a3770ddb955fe1ba6a0305be4042", default-features = false }
+hopr-utils-session = { git = "https://github.com/hoprnet/hoprnet", rev = "d83aa28ff902a3770ddb955fe1ba6a0305be4042", default-features = false }
 
 # crates.io HOPR deps
-hopr-api = { version = "=7.0.0" }
-hopr-chain-connector = "0.38.0"
-hopr-ct-full-network = { version = "0.13.0", default-features = false }
-hopr-network-graph = { version = "0.14.0", default-features = false }
-hopr-session-server-forwarder = { version = "0.9.0", default-features = false }
-hopr-strategy = { version = "15.0.0", default-features = false }
-hopr-ticket-manager = { version = "0.12.0", default-features = false, features = [
+hopr-api = { version = "=8.0.0" }
+hopr-chain-connector = "0.39.0"
+hopr-ct-full-network = { version = "0.17.0", default-features = false }
+hopr-network-graph = { version = "0.18.0", default-features = false }
+hopr-session-server-forwarder = { version = "0.10.0", default-features = false }
+hopr-strategy = { version = "16.0.0", default-features = false }
+hopr-ticket-manager = { version = "0.13.0", default-features = false, features = [
   "redb",
   "cli",
   "serde",
 ] }
-hopr-transport-p2p = { version = "0.16.0", features = ["transport-quic"] }
+hopr-transport-p2p = { version = "0.17.0", features = ["transport-quic"] }
 
 # Third-party deps
 anyhow = "1.0.104"
@@ -182,6 +182,6 @@ codegen-units = 16
 [workspace.metadata.cargo-shear]
 ignored = ["hopr-api"]
 
-# Development only: hopr-strategy 15.0.0 (CORE-1561) is not released yet. Remove after release.
+# Development only: hopr-strategy 16.0.0 (CORE-1561) is not released yet. Remove after release.
 [patch.crates-io]
 hopr-strategy = { git = "https://github.com/hoprnet/hopr-strategy", branch = "feature/core-1561-feat-make-auto-approve-strategys-default" }

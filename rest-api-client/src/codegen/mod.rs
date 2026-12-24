@@ -599,6 +599,15 @@ All syntaxes like "2 MBps", "1.2Mbps", "300 kb/s", "1.23 Mb/s" are supported.*/
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         pub max_surb_upstream: ::std::option::Option<::std::string::String>,
+        /**The PIX deposit pool to settle this Session in, by its id in the network's pool registry.
+
+Only read for a Session with the `UsePIX` capability. The Exit refuses a pool it does not
+serve. When omitted, the original pool (id 0) is used. Not related to `sessionPool`.*/
+        #[serde(
+            rename = "pixPool",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        pub pix_pool: ::std::option::Option<i32>,
         /**The amount of response data the Session counterparty can deliver back to us,
 without us sending any SURBs to them.
 
@@ -715,7 +724,7 @@ at least the size of 2 Session packet payloads.*/
         )]
         pub response_buffer: ::std::option::Option<::std::string::String>,
     }
-    ///Flow-control profile for node-initiated sessions. See the `api.session_flow_control` config option.
+    ///Flow-control profile for reliable node-initiated sessions. See `api.session_flow_control`.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,

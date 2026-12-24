@@ -18,9 +18,10 @@ api:
     address:
       IPv4: 0.0.0.0
     port: 3001
-  # Flow-control (AIMD send-window) profile for sessions this node initiates as a
-  # client via the session API: off | clean | robust. Only affects node-originated
-  # sessions — relays and exit nodes never run flow control. Default: robust.
+  # Flow-control (AIMD send-window) profile for reliable sessions this node initiates as a
+  # client through the session API: off | clean | robust. Applies only to sessions with
+  # Segmentation plus Retransmission or RetransmissionAckOnly (TCP by default). Stateless UDP
+  # sessions, NACK-only sessions, relays, and exit nodes never run flow control. Default: robust.
   session_flow_control: robust
 strategy:
   allow_recursive: false
@@ -29,8 +30,10 @@ strategy:
         redeem_all_on_close: true
     # Keeps the Safe's wxHOPR allowance for the Channels contract topped up, so that
     # channel opening and funding do not revert once the allowance is spent.
-    # By default the allowance is set to 750 single-hop ticket face values (ticket price / winning
-    # probability) when it drops below a tenth of that. Set both values to use fixed amounts instead.
+    # By default the allowance is set to 3 hops x max(50, target_open_channels of ChannelLifecycle)
+    # channels x 5 tickets single-hop ticket face values (ticket price / winning probability) when it
+    # drops below a tenth of that. To use fixed amounts instead, set both `min_allowance_threshold`
+    # and `allowance_amount`.
     - AutoApproval: {}
     - ChannelLifecycle:
         population:

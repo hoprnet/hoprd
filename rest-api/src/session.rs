@@ -265,13 +265,72 @@ pub(crate) struct SessionClientRequest {
     ///
     /// The default value is 5.
     pub max_client_sessions: Option<usize>,
-    /// Flow-control (AIMD send-window) profile for this session: `off` | `clean` | `robust`.
+    /// Flow-control (AIMD send-window) profile for reliable sessions: `off` | `clean` | `robust`.
     ///
-    /// Flow control paces the entry (sending) side of the session. When omitted, the node's
-    /// configured default (`api.session_flow_control`) is used. `robust` is the tail-tolerance
-    /// profile for throttled / high-latency multi-hop paths.
+    /// Flow control paces the entry (sending) side of reliable sessions (`Segmentation` with
+    /// `Retransmission` or `RetransmissionAckOnly`, TCP sessions by default). When omitted on a
+    /// reliable session, the node uses `api.session_flow_control`. Stateless and NACK-only
+    /// sessions (such as default UDP sessions) leave flow control disabled. Requesting `clean` or
+    /// `robust` on those sessions returns an error.
     #[serde(default)]
     pub flow_control: Option<crate::config::SessionFlowControl>,
+    /// The PIX deposit pool to settle this Session in, by its id in the network's pool registry.
+    ///
+    /// Only read for a Session with the `UsePIX` capability. The Exit refuses a pool it does not
+    /// serve. When omitted, the original pool (id 0) is used. Not related to `sessionPool`.
+    #[serde(default)]
+    #[schema(value_type = Option<u8>)]
+    pub pix_pool: Option<hopr_lib::api::node::PixPoolId>,
+}
+
+fn session_config_error_response(err: ApiErrorStatus) -> (StatusCode, ApiErrorStatus) {
+    let status = match &err {
+        ApiErrorStatus::InvalidInput | ApiErrorStatus::InvalidInputDetail(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    (status, err)
+}
+
+fn capabilities_support_flow_control(capabilities: SessionCapabilities) -> bool {
+    use hopr_lib::exports::transport::SessionCapability as TransportCapability;
+    capabilities
+        .contains(TransportCapability::Segmentation | TransportCapability::RetransmissionAck)
+}
+
+/// Resolves flow-control and frame-age settings from the per-request override, node default, and
+/// negotiated session capabilities.
+///
+/// Reliable sessions (those with segmentation and `RetransmissionAck`) inherit `node_default`
+/// unless `requested` overrides it, and pair the resolved profile's `max_frame_age`. Stateless
+/// sessions (such as default UDP sessions) run without flow control; explicitly requesting `clean`
+/// or `robust` without `RetransmissionAck` returns [`ApiErrorStatus::InvalidInputDetail`].
+fn resolve_session_flow_control(
+    capabilities: SessionCapabilities,
+    requested: Option<crate::config::SessionFlowControl>,
+    node_default: crate::config::SessionFlowControl,
+) -> Result<
+    (
+        Option<hopr_lib::exports::transport::FlowControlConfig>,
+        Option<std::time::Duration>,
+    ),
+    ApiErrorStatus,
+> {
+    if capabilities_support_flow_control(capabilities) {
+        let profile = requested.unwrap_or(node_default);
+        Ok((profile.to_config(), profile.max_frame_age()))
+    } else if matches!(
+        requested,
+        Some(crate::config::SessionFlowControl::Clean | crate::config::SessionFlowControl::Robust)
+    ) {
+        Err(ApiErrorStatus::InvalidInputDetail(
+            "flow_control requires Segmentation with Retransmission or RetransmissionAckOnly and cannot be enabled on stateless or NACK-only sessions"
+                .into(),
+        ))
+    } else {
+        Ok((None, None))
+    }
 }
 
 impl SessionClientRequest {
@@ -279,7 +338,7 @@ impl SessionClientRequest {
     pub(crate) async fn into_protocol_session_config(
         self,
         target_protocol: IpProtocol,
-        flow_control: Option<hopr_lib::exports::transport::FlowControlConfig>,
+        node_flow_control: crate::config::SessionFlowControl,
     ) -> Result<(Address, SessionTarget, HoprSessionClientConfig), ApiErrorStatus> {
         let target_spec: hopr_utils_session::SessionTargetSpec = self.target.clone().into();
         let capabilities = self
@@ -299,6 +358,9 @@ impl SessionClientRequest {
                 _ => SessionCapability::Segmentation.into(),
             });
 
+        let (flow_control, max_frame_age) =
+            resolve_session_flow_control(capabilities, self.flow_control, node_flow_control)?;
+
         Ok((
             self.destination,
             target_spec.into_target(target_protocol.into())?,
@@ -311,11 +373,9 @@ impl SessionClientRequest {
                     max_surb_upstream: self.max_surb_upstream,
                 }
                 .into(),
-                // Per-request profile overrides the node default when present.
-                flow_control: self
-                    .flow_control
-                    .map(crate::config::SessionFlowControl::to_config)
-                    .unwrap_or(flow_control),
+                flow_control,
+                max_frame_age,
+                pix_pool: self.pix_pool.unwrap_or_default(),
                 ..Default::default()
             },
         ))
@@ -364,7 +424,7 @@ impl SessionClientExplicitPathRequest {
         self,
         hopr: &H,
         target_protocol: IpProtocol,
-        flow_control: Option<hopr_lib::exports::transport::FlowControlConfig>,
+        node_flow_control: crate::config::SessionFlowControl,
     ) -> Result<
         (
             Address,
@@ -429,6 +489,11 @@ impl SessionClientExplicitPathRequest {
                 _ => SessionCapability::Segmentation.into(),
             });
 
+        // The deprecated explicit-path endpoint has no per-request override, so reliable sessions
+        // use the node default profile and stateless sessions stay unpaced.
+        let (flow_control, max_frame_age) =
+            resolve_session_flow_control(capabilities, None, node_flow_control)?;
+
         Ok((
             self.destination,
             target_spec.into_target(target_protocol.into())?,
@@ -443,9 +508,8 @@ impl SessionClientExplicitPathRequest {
                         max_surb_upstream: self.max_surb_upstream,
                     }
                     .into(),
-                    // The deprecated explicit-path endpoint has no per-request override, so it
-                    // always uses the node default profile.
                     flow_control,
+                    max_frame_age,
                     ..Default::default()
                 }
             },
@@ -639,9 +703,9 @@ async fn create_client_explicit_path_impl<
                 .into_protocol_session_explicit_config(
                     &*state.hopr,
                     IpProtocol::TCP,
-                    state.session_flow_control.to_config(),
+                    state.session_flow_control,
                 )
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+                .map_err(session_config_error_response)?;
 
             let (bound_host, udp_session_id, max_client_sessions) = create_tcp_client_binding(
                 bind_host,
@@ -697,9 +761,9 @@ async fn create_client_explicit_path_impl<
                 .into_protocol_session_explicit_config(
                     &*state.hopr,
                     IpProtocol::UDP,
-                    state.session_flow_control.to_config(),
+                    state.session_flow_control,
                 )
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+                .map_err(session_config_error_response)?;
 
             let (bound_host, udp_session_id, max_client_sessions) = create_udp_client_binding(
                 bind_host,
@@ -772,12 +836,9 @@ async fn create_client_impl<H: crate::RestApiSessionFactory>(
             let target_spec: hopr_utils_session::SessionTargetSpec = args.target.clone().into();
             let (destination, _target, config) = args
                 .clone()
-                .into_protocol_session_config(
-                    IpProtocol::TCP,
-                    state.session_flow_control.to_config(),
-                )
+                .into_protocol_session_config(IpProtocol::TCP, state.session_flow_control)
                 .await
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+                .map_err(session_config_error_response)?;
 
             create_tcp_client_binding(
                 bind_host,
@@ -807,12 +868,9 @@ async fn create_client_impl<H: crate::RestApiSessionFactory>(
             let target_spec: hopr_utils_session::SessionTargetSpec = args.target.clone().into();
             let (destination, _target, config) = args
                 .clone()
-                .into_protocol_session_config(
-                    IpProtocol::UDP,
-                    state.session_flow_control.to_config(),
-                )
+                .into_protocol_session_config(IpProtocol::UDP, state.session_flow_control)
                 .await
-                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+                .map_err(session_config_error_response)?;
 
             create_udp_client_binding(
                 bind_host,
@@ -1253,19 +1311,16 @@ mod tests {
     use super::*;
     use crate::testing::NoopNode;
 
-    /// Flow-control precedence, exercised through the production function rather than a
-    /// re-statement of it: a test that re-implements
-    /// `self.flow_control.map(to_config).unwrap_or(node_default)` cannot catch that expression
-    /// changing, which is the only thing worth pinning here.
+    /// Flow-control precedence on reliable (TCP) sessions, exercised through the production
+    /// function.
     ///
-    /// The `off` case is the subtle one. It nests to `Some(None)`, so an explicit per-request
-    /// `off` must disable flow control even though the node default enables it; a flatten in the
-    /// wrong place would silently re-enable it.
+    /// The `off` case must disable both flow control and the robust profile's frame-age bound even
+    /// when the node default is `robust`.
     #[tokio::test]
     async fn per_request_flow_control_should_override_the_node_default() -> anyhow::Result<()> {
-        use crate::config::SessionFlowControl;
+        use std::time::Duration;
 
-        let node_default = SessionFlowControl::Robust.to_config();
+        use crate::config::SessionFlowControl;
 
         let request = |per_request: Option<SessionFlowControl>| SessionClientRequest {
             destination: Address::from([1u8; 20]),
@@ -1279,31 +1334,123 @@ mod tests {
             session_pool: None,
             max_client_sessions: None,
             flow_control: per_request,
+            pix_pool: None,
         };
 
         let resolve = async |per_request| -> anyhow::Result<_> {
             let (_, _, cfg) = request(per_request)
-                .into_protocol_session_config(IpProtocol::UDP, node_default)
+                .into_protocol_session_config(IpProtocol::TCP, SessionFlowControl::Robust)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            Ok(cfg.flow_control)
+            Ok((cfg.flow_control, cfg.max_frame_age))
         };
 
         assert_eq!(
-            node_default,
+            (
+                SessionFlowControl::Robust.to_config(),
+                Some(Duration::from_secs(2))
+            ),
             resolve(None).await?,
             "no per-request profile falls back to the node default"
         );
         assert_eq!(
-            SessionFlowControl::Clean.to_config(),
+            (SessionFlowControl::Clean.to_config(), None),
             resolve(Some(SessionFlowControl::Clean)).await?,
             "an explicit profile wins over the node default"
         );
         assert_eq!(
-            None,
+            (None, None),
             resolve(Some(SessionFlowControl::Off)).await?,
             "an explicit `off` disables flow control despite a node default that enables it"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn udp_stateless_session_should_omit_flow_control_and_reject_explicit_profiles()
+    -> anyhow::Result<()> {
+        use crate::config::SessionFlowControl;
+
+        let request =
+            |per_request: Option<SessionFlowControl>,
+             capabilities: Option<Vec<SessionCapability>>| SessionClientRequest {
+                destination: Address::from([1u8; 20]),
+                forward_path: RoutingOptions::Hops(1),
+                return_path: RoutingOptions::Hops(1),
+                target: SessionTargetSpec::Plain("127.0.0.1:8080".into()),
+                listen_host: None,
+                capabilities,
+                response_buffer: None,
+                max_surb_upstream: None,
+                session_pool: None,
+                max_client_sessions: None,
+                flow_control: per_request,
+                pix_pool: None,
+            };
+
+        // Default UDP capabilities (Segmentation only) leave flow_control disabled even when the
+        // node default is Robust.
+        let (_, _, cfg) = request(None, None)
+            .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(cfg.flow_control, None);
+        assert_eq!(cfg.max_frame_age, None);
+
+        // Explicit `off` on stateless UDP is allowed and remains disabled.
+        let (_, _, cfg) = request(Some(SessionFlowControl::Off), None)
+            .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(cfg.flow_control, None);
+
+        // Explicitly enabling `clean` or `robust` on a stateless session is rejected with 400.
+        for profile in [SessionFlowControl::Clean, SessionFlowControl::Robust] {
+            let err = request(Some(profile), None)
+                .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+                .await
+                .expect_err("enabling flow_control on stateless UDP must fail");
+            assert!(
+                matches!(err, ApiErrorStatus::InvalidInputDetail(_)),
+                "expected InvalidInputDetail for {profile:?}, got {err:?}"
+            );
+            assert_eq!(
+                session_config_error_response(err).0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+
+        // A UDP session that explicitly opts into Segmentation + Retransmission is reliable and
+        // accepts flow control.
+        let (_, _, cfg) = request(
+            Some(SessionFlowControl::Clean),
+            Some(vec![
+                SessionCapability::Segmentation,
+                SessionCapability::Retransmission,
+            ]),
+        )
+        .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(cfg.flow_control, SessionFlowControl::Clean.to_config());
+
+        // NACK-only sessions (without RetransmissionAck) do not produce ACKs and cannot run
+        // window-based flow control.
+        let nack_only = hopr_lib::exports::transport::SessionCapability::Segmentation
+            | hopr_lib::exports::transport::SessionCapability::RetransmissionNack;
+        assert_eq!(
+            resolve_session_flow_control(nack_only, None, SessionFlowControl::Robust)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?,
+            (None, None)
+        );
+        assert!(matches!(
+            resolve_session_flow_control(
+                nack_only,
+                Some(SessionFlowControl::Robust),
+                SessionFlowControl::Robust,
+            ),
+            Err(ApiErrorStatus::InvalidInputDetail(_))
+        ));
         Ok(())
     }
 
@@ -1342,6 +1489,41 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
         let body: serde_json::Value = serde_json::from_slice(&bytes)?;
         assert_eq!(body.as_array().unwrap().len(), 0);
+        Ok(())
+    }
+
+    /// The pool of a PIX Session is the Entry's choice: the request's `pixPool` has to reach the
+    /// Session configuration, and a request without one asks for the original pool.
+    #[tokio::test]
+    async fn the_requested_pix_pool_reaches_the_session_configuration() -> anyhow::Result<()> {
+        use hopr_lib::api::node::PixPoolId;
+
+        use crate::config::SessionFlowControl;
+
+        let resolve = async |body: serde_json::Value| -> anyhow::Result<_> {
+            let request: SessionClientRequest = serde_json::from_value(body)?;
+            let (_, _, cfg) = request
+                .into_protocol_session_config(IpProtocol::UDP, SessionFlowControl::Robust)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            Ok(cfg.pix_pool)
+        };
+        let body = |pix_pool: Option<u8>| {
+            let mut body = serde_json::json!({
+                "destination": "0x1B482420Afa04aeC1Ef0e4a00C18451E84466c75",
+                "forwardPath": { "Hops": 1 },
+                "returnPath": { "Hops": 1 },
+                "target": { "Plain": "127.0.0.1:8080" },
+                "capabilities": ["UsePIX"],
+            });
+            if let Some(pool) = pix_pool {
+                body["pixPool"] = pool.into();
+            }
+            body
+        };
+
+        assert_eq!(resolve(body(Some(7))).await?, PixPoolId::new(7));
+        assert_eq!(resolve(body(None)).await?, PixPoolId::ORIGINAL);
         Ok(())
     }
 

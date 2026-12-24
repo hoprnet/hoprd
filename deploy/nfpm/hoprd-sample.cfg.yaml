@@ -22,8 +22,10 @@ strategy:
         redeem_all_on_close: true
     # Keeps the Safe's wxHOPR allowance for the Channels contract topped up, so that
     # channel opening and funding do not revert once the allowance is spent.
-    # By default the allowance is set to 750 single-hop ticket face values (ticket price / winning
-    # probability) when it drops below a tenth of that. Set both values to use fixed amounts instead.
+    # By default the allowance is set to 3 hops x max(50, target_open_channels of ChannelLifecycle)
+    # channels x 5 tickets single-hop ticket face values (ticket price / winning probability) when it
+    # drops below a tenth of that. To use fixed amounts instead, set both `min_allowance_threshold`
+    # and `allowance_amount`.
     - AutoApproval: {}
     - ChannelLifecycle:
         population:

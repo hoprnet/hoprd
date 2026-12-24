@@ -559,6 +559,8 @@ fn incoming_pix_config(pix: Option<&PixSettings>, id: usize) -> UserIncomingSess
             // Left at upstream's default rather than made a [`PixSettings`] field: no scenario here
             // measures the free service before a deposit. Named for the same reason as the rest.
             max_predeposit_packets: UserIncomingSessionPixConfig::default().max_predeposit_packets,
+            // The cluster runs one pool per node, the original one. Named for the same reason.
+            pools: UserIncomingSessionPixConfig::default().pools,
         },
         None => UserIncomingSessionPixConfig::default(),
     }
