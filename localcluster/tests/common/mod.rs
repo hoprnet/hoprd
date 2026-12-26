@@ -144,9 +144,7 @@ struct ClusterCleanup {
 
 impl Drop for ClusterCleanup {
     fn drop(&mut self) {
-        for n in &mut self.nodes {
-            let _ = n.child.kill();
-        }
+        self.nodes.clear();
         if let Some(c) = &mut self.chain {
             c.stop();
         }

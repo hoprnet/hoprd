@@ -414,6 +414,14 @@ pub struct NodeProcess {
     pub address: Option<String>,
 }
 
+/// Stops the process, so that no node outlives its handle, such as when a later node fails to start.
+impl Drop for NodeProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub async fn wait_full_mesh_reachable(
     nodes: &[NodeProcess],
     timeout: std::time::Duration,
@@ -593,7 +601,6 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
         }
 
         debug!("starting hoprd node {} with command: {:?}", id, cmd);
-        let child = cmd.spawn().context("failed to start hoprd")?;
         let api = HoprdApiClient::new(
             format!(
                 "http://{}",
@@ -601,6 +608,9 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
             ),
             config.api_token.clone(),
         )?;
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("failed to start node {id} with {}", binary.display()))?;
 
         nodes.push(NodeProcess {
             id,
@@ -812,6 +822,41 @@ mod tests {
             assert_eq!(node_dir.join("other-binary").exists(), id == 1);
         }
         assert!(!data_dir.join("curvy-pix-test.redb").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_node_that_fails_to_start_stops_the_nodes_before_it() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+        let dir = tempfile::tempdir()?;
+        for id in 0..2 {
+            fs::write(dir.path().join(format!("hoprd_cfg_{id}.yaml")), "test")?;
+        }
+        let binary = dir.path().join("hoprd");
+        fs::write(&binary, "#!/bin/sh\nsleep 1\ntouch survived\n")?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+
+        let result = start_nodes(&NodeStartConfig {
+            num_nodes: 2,
+            hoprd_bin: &binary,
+            node_bins: &[(1, dir.path().join("missing"))],
+            data_dir: dir.path(),
+            log_dir: dir.path(),
+            api_host: "127.0.0.1",
+            api_port_base: 3000,
+            p2p_host: "127.0.0.1",
+            p2p_port_base: 9000,
+            identity_password: "password",
+            api_token: None,
+            env: &[],
+        })
+        .await;
+        assert!(result.is_err());
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!dir.path().join("db_0").join("survived").exists());
         Ok(())
     }
 

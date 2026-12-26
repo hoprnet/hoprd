@@ -47,10 +47,7 @@ impl Cleanup {
         for relay in self.relays.iter() {
             relay.abort();
         }
-        for node in self.nodes.iter_mut() {
-            let _ = node.child.kill();
-            let _ = node.child.wait();
-        }
+        self.nodes.clear();
         if let Some(chain) = self.chain.as_mut() {
             chain.stop();
         }
