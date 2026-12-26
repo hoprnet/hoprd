@@ -97,8 +97,8 @@ alone, including the control locks.
 Nodes run with their own `db_<id>` as their working directory, so Curvy's default
 `curvy-pix-<address>.redb` and any relative PIX recovery paths stay inside the
 managed node directory. Generated config and identity paths are absolute;
-relative `--hoprd-bin` and `CURVY_ZK_KEYS_DIR` paths still resolve from the
-directory where you launch localcluster.
+relative `--hoprd-bin`, `--node-bin` and `CURVY_ZK_KEYS_DIR` paths still resolve
+from the directory where you launch localcluster.
 
 With `--chain-url` (or `HOPRD_CHAIN_URL`), localcluster preserves node databases
 and reuses existing node keystores. Restarting nodes also preserves their state.
@@ -307,6 +307,7 @@ Flags take precedence over env vars. Only the flags marked with an env var below
 | `--chain-url`          | `HOPRD_CHAIN_URL`         | —                    | External Blokli URL; skips the container step                                                                                                                                                                                                                                                     |
 | `--container-runtime`  | `HOPRD_CONTAINER_RUNTIME` | `docker`             | Container CLI (`docker`, `container`, `podman`, …)                                                                                                                                                                                                                                                |
 | `--hoprd-bin`          | —                         | `hoprd`              | Path to the `hoprd` binary                                                                                                                                                                                                                                                                        |
+| `--node-bin`           | —                         | none                 | Run one node with another binary, as `<node ID>=<path>`, such as `0=./other-node`. Repeat it for more nodes. The binary must accept hoprd's command line and configuration file                                                                                                                   |
 | `--identity-password`  | —                         | `password`           | Password for identity encryption                                                                                                                                                                                                                                                                  |
 | `--api-token`          | —                         | none                 | Bearer token for the REST API                                                                                                                                                                                                                                                                     |
 | `--funding-amount`     | —                         | `1 wxHOPR`           | Per-channel funding amount                                                                                                                                                                                                                                                                        |
