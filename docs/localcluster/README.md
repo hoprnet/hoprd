@@ -97,8 +97,8 @@ alone, including the control locks.
 Nodes run with their own `db_<id>` as their working directory, so Curvy's default
 `curvy-pix-<address>.redb` and any relative PIX recovery paths stay inside the
 managed node directory. Generated config and identity paths are absolute;
-relative `--hoprd-bin` and `CURVY_ZK_KEYS_DIR` paths still resolve from the
-directory where you launch localcluster.
+relative `--hoprd-bin`, `--node-bin` and `CURVY_ZK_KEYS_DIR` paths still resolve
+from the directory where you launch localcluster.
 
 With `--chain-url` (or `HOPRD_CHAIN_URL`), localcluster preserves node databases
 and reuses existing node keystores. Restarting nodes also preserves their state.
