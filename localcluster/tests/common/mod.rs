@@ -488,6 +488,7 @@ impl Cluster {
         cleanup.nodes = client_helper::start_nodes(&client_helper::NodeStartConfig {
             num_nodes: spec.num_nodes,
             hoprd_bin: &env.hoprd_bin,
+            node_bins: &[],
             data_dir: &temp.data_dir,
             log_dir: &temp.log_dir,
             api_host: API_HOST,

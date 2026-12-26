@@ -157,6 +157,13 @@ pub struct Args {
     #[arg(long, default_value = "hoprd")]
     pub hoprd_bin: PathBuf,
 
+    /// Run one node with another binary, as `<node ID>=<path>`; repeat it for more nodes.
+    ///
+    /// The binary must accept hoprd's command line and configuration file. Nodes without an
+    /// entry run `--hoprd-bin`.
+    #[arg(long = "node-bin", value_name = "ID=PATH", value_parser = parse_node_bin)]
+    pub node_bins: Vec<(usize, PathBuf)>,
+
     /// Password used to encrypt identities
     #[arg(long, default_value = DEFAULT_IDENTITY_PASSWORD)]
     pub identity_password: String,
@@ -307,6 +314,17 @@ fn parse_extras(s: &str) -> Result<usize, String> {
         ));
     }
     Ok(n)
+}
+
+fn parse_node_bin(s: &str) -> Result<(usize, PathBuf), String> {
+    let (id, path) = s
+        .split_once('=')
+        .filter(|(_, path)| !path.is_empty())
+        .ok_or_else(|| format!("'{s}' is not of the form <node ID>=<path>"))?;
+    let id = id
+        .parse()
+        .map_err(|_| format!("'{id}' is not a valid node ID"))?;
+    Ok((id, path.into()))
 }
 
 fn parse_funding_amount(s: &str) -> Result<String, String> {

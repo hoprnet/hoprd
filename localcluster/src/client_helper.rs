@@ -468,6 +468,8 @@ pub async fn wait_full_mesh_reachable(
 pub struct NodeStartConfig<'a> {
     pub num_nodes: usize,
     pub hoprd_bin: &'a Path,
+    /// Nodes that run another binary than `hoprd_bin`, by node ID.
+    pub node_bins: &'a [(usize, PathBuf)],
     pub data_dir: &'a Path,
     pub log_dir: &'a Path,
     pub api_host: &'a str,
@@ -566,7 +568,12 @@ pub async fn start_nodes(config: &NodeStartConfig<'_>) -> Result<Vec<NodeProcess
             .try_clone()
             .context("failed to clone hoprd log file handle")?;
 
-        let mut cmd = node_command(config.hoprd_bin, &db_dir, config.env)?;
+        let binary = config
+            .node_bins
+            .iter()
+            .find(|(node, _)| *node == id)
+            .map_or(config.hoprd_bin, |(_, path)| path.as_path());
+        let mut cmd = node_command(binary, &db_dir, config.env)?;
         cmd.arg("--configurationFilePath")
             .arg(&cfg_file)
             .arg("--api")
@@ -752,6 +759,14 @@ mod tests {
             ),
         )?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        // Node 1 runs another binary, which does the same and leaves a mark.
+        let other = dir.path().join("other");
+        fs::write(
+            &other,
+            fs::read_to_string(&binary)? + "touch other-binary\n",
+        )?;
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
+        let node_bins = [(1, other)];
         let env = vec![
             ("CURVY_ZK_KEYS_DIR".into(), "proving-keys".into()),
             ("HOPR_TX_TIMEOUT_MULTIPLIER".into(), "42".into()),
@@ -759,6 +774,7 @@ mod tests {
         let config = NodeStartConfig {
             num_nodes: 2,
             hoprd_bin: &binary,
+            node_bins: &node_bins,
             data_dir: &data_dir,
             log_dir: &log_dir,
             api_host: "127.0.0.1",
@@ -793,6 +809,7 @@ mod tests {
                 std::path::absolute("proving-keys")?.to_str().unwrap()
             );
             assert_eq!(fs::read_to_string(node_dir.join("timeout"))?, "42\n");
+            assert_eq!(node_dir.join("other-binary").exists(), id == 1);
         }
         assert!(!data_dir.join("curvy-pix-test.redb").exists());
         Ok(())

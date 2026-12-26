@@ -114,6 +114,19 @@ async fn main() -> Result<()> {
         .transpose()
         .map_err(|e| anyhow::anyhow!("invalid latency configuration: {e}"))?;
 
+    // A mistyped ID would otherwise bring up a cluster that quietly runs `--hoprd-bin` everywhere.
+    for (i, (id, _)) in args.node_bins.iter().enumerate() {
+        anyhow::ensure!(
+            *id < args.size,
+            "--node-bin names node {id}, but the cluster has nodes 0 to {}",
+            args.size - 1
+        );
+        anyhow::ensure!(
+            args.node_bins[..i].iter().all(|(other, _)| other != id),
+            "--node-bin names node {id} more than once"
+        );
+    }
+
     let data_dir = args.data_dir.clone();
     fs::create_dir_all(&data_dir).context("failed to create data directory")?;
     let data_dir = fs::canonicalize(&data_dir).context("failed to resolve data directory")?;
@@ -277,6 +290,7 @@ async fn main() -> Result<()> {
         let start_cfg = client_helper::NodeStartConfig {
             num_nodes: args.size,
             hoprd_bin: &args.hoprd_bin,
+            node_bins: &args.node_bins,
             data_dir: &data_dir,
             log_dir: &log_dir,
             api_host: &args.api_host,
