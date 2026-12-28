@@ -5833,7 +5833,7 @@ dependencies = [
 [[package]]
 name = "hopr-crypto-packet"
 version = "2.5.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "bimap",
  "bytes",
@@ -5872,7 +5872,7 @@ dependencies = [
 [[package]]
 name = "hopr-lib"
 version = "5.0.0-rc.16"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "anyhow",
  "async-broadcast",
@@ -5942,7 +5942,7 @@ dependencies = [
 [[package]]
 name = "hopr-protocol-app"
 version = "1.3.1"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "bytes",
  "hopr-crypto-packet",
@@ -5955,7 +5955,7 @@ dependencies = [
 [[package]]
 name = "hopr-protocol-hopr"
 version = "7.0.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5985,7 +5985,7 @@ dependencies = [
 [[package]]
 name = "hopr-protocol-pix"
 version = "0.5.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "ahash",
  "auto_impl",
@@ -6008,7 +6008,7 @@ dependencies = [
 [[package]]
 name = "hopr-protocol-session"
 version = "3.0.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "aquamarine",
  "asynchronous-codec",
@@ -6038,7 +6038,7 @@ dependencies = [
 [[package]]
 name = "hopr-protocol-start"
 version = "5.0.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "aquamarine",
  "flagset",
@@ -6147,7 +6147,7 @@ dependencies = [
 [[package]]
 name = "hopr-transport"
 version = "0.68.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6198,7 +6198,7 @@ dependencies = [
 [[package]]
 name = "hopr-transport-mixer"
 version = "1.0.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "futures",
  "futures-timer",
@@ -6243,7 +6243,7 @@ dependencies = [
 [[package]]
 name = "hopr-transport-probe"
 version = "0.12.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6270,7 +6270,7 @@ dependencies = [
 [[package]]
 name = "hopr-transport-session"
 version = "0.43.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6304,7 +6304,7 @@ dependencies = [
 [[package]]
 name = "hopr-transport-tag-allocator"
 version = "0.3.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "hopr-protocol-app",
  "serde",
@@ -6473,7 +6473,7 @@ dependencies = [
 [[package]]
 name = "hopr-utils-session"
 version = "1.3.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6500,7 +6500,7 @@ dependencies = [
 [[package]]
 name = "hopr-utils-tracing"
 version = "0.1.0"
-source = "git+https://github.com/hoprnet/hoprnet?rev=d83aa28ff902a3770ddb955fe1ba6a0305be4042#d83aa28ff902a3770ddb955fe1ba6a0305be4042"
+source = "git+https://github.com/hoprnet/hoprnet?rev=ef812ec9199fd42613cf50ccddf590f14f602f50#ef812ec9199fd42613cf50ccddf590f14f602f50"
 dependencies = [
  "crossfire",
  "futures",
