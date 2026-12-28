@@ -26,7 +26,7 @@
     # `nix flake update curvy-zk-artifacts`.
     # Stays on v0.2.0 under the 0.2.2 crates: same zkey/graph hashes, and the flake regex in v0.2.2
     # to v0.2.4 fails to evaluate on CI ("invalid regular expression").
-    curvy-zk-artifacts.url = "github:0xCurvy/rs-sdk/v0.2.4";
+    curvy-zk-artifacts.url = "github:0xCurvy/rs-sdk/v0.2.0";
 
     curvy-zk-artifacts.inputs.nixpkgs.follows = "nixpkgs";
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
