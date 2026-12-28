@@ -65,7 +65,7 @@ humantime-serde = "1.1.1"
 if-addrs = "0.15.0"
 lazy_static = "1.5.1"
 mockall = "0.15.0"
-mimalloc = { version = "0.1.52", default-features = false, features = [
+mimalloc = { version = "3.7.3", default-features = false, features = [
   "secure",
 ] }
 nix = { version = "0.32.0", features = ["fs", "signal"] }
